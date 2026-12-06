@@ -10,15 +10,17 @@ use crate::app_settings::TranscriptionDevice;
 use crate::transcription::gguf_session::{OfflineGgufSession, output_truncated};
 use crate::transcription::gpu_health;
 use crate::transcription::models::{
-    TranscriptionModelId, TranscriptionSelection, download_with_progress, model_path, validate,
+    ModelDefinition, TranscriptionModelId, TranscriptionSelection, download_with_progress,
+    model_path, validate,
 };
+use crate::transcription::openvino_session::{self, LocalSession, OpenVinoConfig, OpenVinoSession};
 use crate::transcription::{pad_gguf_samples, requires_closing_mark, trailing_silence_samples};
 
 /// A word or segment's start and end (ms from the clip's start) and text.
 pub type TimedSpan = (i64, i64, String);
 
 pub struct LocalTranscriber {
-    session: OfflineGgufSession,
+    session: LocalSession,
     selection: TranscriptionSelection,
     options: RunOptions,
     device_label: String,
@@ -392,15 +394,36 @@ impl LocalTranscriber {
     ) -> Result<Self> {
         let loaded = Self::load_where(selection, canceled)?;
         gpu_health::set_auto_on_cpu(
-            loaded.preference == TranscriptionDevice::Auto && loaded.gpu.is_none(),
+            loaded.preference == TranscriptionDevice::Auto && !loaded.runs_on_gpu(),
         );
         Ok(loaded)
     }
 
+    fn runs_on_gpu(&self) -> bool {
+        self.gpu.is_some() || self.session.is_openvino_gpu()
+    }
+
     fn load_where(selection: &TranscriptionSelection, canceled: &AtomicBool) -> Result<Self> {
         check_canceled(canceled)?;
-        let backend = init_backends()?;
         let preference = device();
+        if let Ok(definition) = validate(selection)
+            && let Some(ov_config) = openvino_session::resolve(&definition, selection, preference)
+        {
+            match Self::load_openvino(selection, &definition, ov_config, preference, canceled) {
+                Ok(loaded) => return Ok(loaded),
+                Err(error) => {
+                    check_canceled(canceled)?;
+                    if std::env::var("HEX_OPENVINO_STRICT").as_deref() == Ok("1") {
+                        return Err(error);
+                    }
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "could not load OpenVINO transcription model; falling back to native ggml"
+                    );
+                }
+            }
+        }
+        let backend = init_backends()?;
         if backend == Backend::Cpu || preference == TranscriptionDevice::Cpu {
             return Self::load_on(selection, Backend::Cpu, None, preference, canceled);
         }
@@ -530,7 +553,7 @@ impl LocalTranscriber {
         );
         let session = OfflineGgufSession::new(model)?;
         let mut transcriber = Self {
-            session,
+            session: LocalSession::Gguf(session),
             selection: selection.clone(),
             options,
             device_label,
@@ -561,15 +584,64 @@ impl LocalTranscriber {
             "prewarmed local transcription model"
         );
         check_canceled(canceled)?;
-        transcriber
-            .session
-            .probe_stream(&transcriber.options, &path);
+        if let LocalSession::Gguf(session) = &mut transcriber.session {
+            session.probe_stream(&transcriber.options, &path);
+        }
         check_canceled(canceled)?;
         // Warm now, so this times the device rather than its first run's
         // shader compiles.
         let started = Instant::now();
         transcriber.warm_on_silence()?;
         transcriber.warm_ms = started.elapsed().as_millis();
+        Ok(transcriber)
+    }
+
+    fn load_openvino(
+        selection: &TranscriptionSelection,
+        definition: &ModelDefinition,
+        config: OpenVinoConfig,
+        preference: TranscriptionDevice,
+        canceled: &AtomicBool,
+    ) -> Result<Self> {
+        check_canceled(canceled)?;
+        let language = definition
+            .runtime_language_hint(&selection.language)
+            .map(str::to_string);
+        let session = OpenVinoSession::load(config, language.as_deref())?;
+        check_canceled(canceled)?;
+        let backend_kind = session.backend_kind();
+        let device_label = format!("{} ({backend_kind})", session.device_name);
+        let backend = crate::transcription::SpeechBackend {
+            kind: backend_kind,
+            device: session.device_name.clone(),
+            crash_fallback: gpu_health::crash_fallback(),
+        };
+        let options = RunOptions {
+            timestamps: TimestampKind::None,
+            language,
+            ..Default::default()
+        };
+        let mut transcriber = Self {
+            session: LocalSession::OpenVino(session),
+            selection: selection.clone(),
+            options,
+            device_label,
+            backend,
+            max_audio_samples: None,
+            finest_timestamps: TimestampKind::None,
+            gpu: None,
+            preference,
+            warm_ms: 0,
+            gpu_full: false,
+            out_of_memory: None,
+        };
+        let started = Instant::now();
+        transcriber.warm_on_silence()?;
+        transcriber.warm_ms = started.elapsed().as_millis();
+        tracing::info!(
+            prewarm_ms = transcriber.warm_ms,
+            "prewarmed OpenVINO transcription model"
+        );
         Ok(transcriber)
     }
 

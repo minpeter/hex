@@ -24,6 +24,8 @@ pub(crate) mod keyboard_model_switching;
 pub(crate) mod languages;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) mod local_transcriber;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) mod openvino_session;
 pub(crate) mod model_benchmarks;
 pub(crate) mod model_details;
 pub(crate) mod models;

@@ -25,10 +25,11 @@ const STREAM_SCALARS: [&str; 3] = [
     "stt.frontend.sample_rate",
 ];
 /// The Parakeet keys its chunk menus come from, and the only int32 arrays
-/// kept.
-const STREAM_MENUS: [&str; 2] = [
+/// kept: buffered `(chunk, right)` menus and cache-aware `(left, right)` pairs.
+const STREAM_MENUS: [&str; 3] = [
     "stt.parakeet.encoder.att_chunk_chunk_choices",
     "stt.parakeet.encoder.att_chunk_right_choices",
+    "stt.parakeet.encoder.att_context_size_choices",
 ];
 const MAX_DIMS: u32 = 8;
 const DEFAULT_ALIGNMENT: u64 = 32;
@@ -97,7 +98,7 @@ pub(crate) struct GgufHeader {
     /// (`STREAM_SCALARS`); empty for a model without them.
     pub(crate) u32s: BTreeMap<String, u32>,
     /// The Parakeet chunk menus (`STREAM_MENUS`), in encoder frames; empty
-    /// for a model without them, such as a cache-aware one.
+    /// for a model without them.
     pub(crate) int32_arrays: BTreeMap<String, Vec<i32>>,
     /// Tensor count per ggml type id.
     pub(crate) tensor_types: BTreeMap<u32, usize>,
@@ -541,6 +542,32 @@ pub(crate) mod tests {
         assert_eq!(
             header.int32_arrays["stt.parakeet.encoder.att_chunk_right_choices"],
             [0, 1, 2, 3, 4, 7, 13]
+        );
+    }
+
+    #[test]
+    fn a_cache_aware_models_context_size_choices_are_read() {
+        let header = read_bytes(gguf_with(&GgufParts {
+            strings: &[("stt.parakeet.encoder.att_context_style", "chunked_limited")],
+            u32s: &[
+                ("stt.parakeet.encoder.subsampling_factor", 8),
+                ("stt.frontend.hop_length", 160),
+                ("stt.frontend.sample_rate", 16_000),
+            ],
+            int32_arrays: &[(
+                "stt.parakeet.encoder.att_context_size_choices",
+                &[56, 13, 56, 6, 56, 3, 56, 0],
+            )],
+            ..GgufParts::default()
+        }))
+        .unwrap();
+        assert_eq!(
+            header.string("stt.parakeet.encoder.att_context_style"),
+            Some("chunked_limited")
+        );
+        assert_eq!(
+            header.int32_arrays["stt.parakeet.encoder.att_context_size_choices"],
+            [56, 13, 56, 6, 56, 3, 56, 0]
         );
     }
 

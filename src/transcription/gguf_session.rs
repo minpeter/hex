@@ -350,18 +350,23 @@ impl OfflineGgufSession {
         let tuning = self.tuning();
         if self.architecture == "parakeet" {
             self.stream_path = Some(model_path.to_path_buf());
-        }
-        if tuning.needs_menus() {
             self.read_menus();
         }
         let started = std::time::Instant::now();
         let stream = self.probe_best(options, tuning);
         self.streaming.record(tuning, stream);
-        if self.streaming.stream().is_some() {
+        if let Some(stream) = self.streaming.stream() {
+            let cache_aware = self
+                .stream_menus
+                .as_ref()
+                .and_then(|menus| menus.cache_aware_geometry(stream));
             tracing::info!(
                 ?device_type,
                 ?tuning,
                 menus = self.stream_menus.is_some(),
+                stream_family = ?stream.family,
+                att_context_right = cache_aware.map(|(right, _)| right),
+                chunk_ms = cache_aware.map(|(_, chunk_ms)| chunk_ms),
                 prewarm_ms = started.elapsed().as_millis(),
                 "streaming transcription is available"
             );
@@ -425,7 +430,21 @@ impl OfflineGgufSession {
             self.read_menus();
         }
         let probed = self.probe_best(options, tuning);
-        if !self.streaming.record(tuning, probed) {
+        if self.streaming.record(tuning, probed) {
+            if let Some(stream) = self.streaming.stream() {
+                let cache_aware = self
+                    .stream_menus
+                    .as_ref()
+                    .and_then(|menus| menus.cache_aware_geometry(stream));
+                tracing::info!(
+                    ?tuning,
+                    stream_family = ?stream.family,
+                    att_context_right = cache_aware.map(|(right, _)| right),
+                    chunk_ms = cache_aware.map(|(_, chunk_ms)| chunk_ms),
+                    "updated streaming transcription geometry"
+                );
+            }
+        } else {
             tracing::warn!(
                 ?tuning,
                 "this stream geometry could not stream here; keeping the geometry in hand"

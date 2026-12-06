@@ -1449,6 +1449,7 @@ impl Worker {
                     partials = changes,
                     pauses_dropped_ms,
                     finish_ms = started.elapsed().as_millis(),
+                    stream_family = ?options.family,
                     "finished live stream"
                 );
                 let result = result.and_then(|text| check_closing_mark(text, closing_mark));

@@ -120,6 +120,7 @@ struct ProcessorJob {
     language: String,
     timings: JobTimings,
     recording: Option<crate::history::Recording>,
+    verbatim_audio: Option<Vec<f32>>,
 }
 
 /// Pipeline timings carried from inference through output for the final log.
@@ -151,6 +152,7 @@ struct CompletedTranscript {
     timings: JobTimings,
     processing: Option<ProcessingObservation>,
     recording: Option<crate::history::Recording>,
+    verbatim_audio: Option<Vec<f32>>,
 }
 
 enum OutputJob {
@@ -829,6 +831,7 @@ fn run_processor_worker(
                     timings: job.timings,
                     processing: processed.observation,
                     recording: job.recording,
+                    verbatim_audio: job.verbatim_audio,
                 })),
             })
             .is_err()
@@ -891,6 +894,7 @@ fn run_inference_worker(
         let queue_ms = total_started.elapsed().as_millis();
         let inference_started = Instant::now();
         let audio_ms = job.audio_ms;
+        let mut verbatim_audio = None;
         let result = job.transcript.wait().map(|transcribed| {
             tracing::info!(
                 source = transcribed.source.label(),
@@ -899,6 +903,7 @@ fn run_inference_worker(
                 "transcribed dictation"
             );
             job.context.transcription_model = transcribed.model;
+            verbatim_audio = transcribed.verbatim_audio;
             let raw = transcribed.text;
             // Labs › Stop phrase: the words that finished this capture never
             // reach the text, and a capture that was only the phrase reads as
@@ -942,6 +947,7 @@ fn run_inference_worker(
                         language: job.language,
                         timings,
                         recording: job.recording,
+                        verbatim_audio,
                     })
                     .is_err()
                 {
@@ -962,6 +968,7 @@ fn run_inference_worker(
                     timings,
                     processing: None,
                     recording,
+                    verbatim_audio,
                 });
                 if output
                     .send(OutputJob::Completed {
@@ -1364,6 +1371,19 @@ impl Parakeet {
             .transcribe_chunked(samples, &self.options, self.max_audio_samples)
     }
 
+    pub(crate) fn supports_transcript_style(&self) -> bool {
+        self.session.supports_transcript_style()
+    }
+
+    pub(crate) fn transcribe_verbatim(&mut self, samples: &[f32]) -> Result<String> {
+        let options = RunOptions {
+            transcript_style: transcribe_cpp::TranscriptStyle::Verbatim,
+            ..self.options.clone()
+        };
+        self.session
+            .transcribe_chunked(samples, &options, self.max_audio_samples)
+    }
+
     /// [`Self::transcribe`] with the model's own segment and word times,
     /// chunked and offset exactly as the untimed run chunks it.
     pub(crate) fn transcribe_timed(
@@ -1418,6 +1438,7 @@ mod tests {
                 send_gate: None,
             },
             recording: None,
+            verbatim_audio: None,
         }
     }
 
@@ -1543,6 +1564,7 @@ mod tests {
                     },
                     processing: None,
                     recording: None,
+                    verbatim_audio: None,
                 })
                 .map_err(str::to_owned);
             finish_output(
@@ -1610,6 +1632,7 @@ mod tests {
                     },
                     processing: None,
                     recording: None,
+                    verbatim_audio: None,
                 })),
             },
             &mut |_, _| Err(eyre!("clipboard changed while Hex was preserving it")),
@@ -1705,6 +1728,7 @@ mod tests {
                         },
                         processing: None,
                         recording: None,
+                        verbatim_audio: None,
                     })),
                 },
                 &mut |pasted_text, mode| {
@@ -1776,6 +1800,7 @@ mod tests {
                 },
                 processing: None,
                 recording: None,
+                verbatim_audio: None,
             };
             record_history(&history, TranscriptionTarget::Paste, sent, &mut completed);
         }

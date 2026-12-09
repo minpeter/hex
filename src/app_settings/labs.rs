@@ -357,6 +357,11 @@ pub struct LabsSettings {
     /// Qwen3-ASR runs do (issue 3676; Labs › Vocabulary with Cohere
     /// Transcribe 2).
     pub cohere_spellings: bool,
+    /// Cohere Transcribe 2 and 2 Nano runs ask for the model's native clean
+    /// transcript (removing fillers and false starts inside the model), and
+    /// History shows the removed verbatim words struck through
+    /// (Labs › Clean transcript for Cohere 2).
+    pub cohere_clean_transcript: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -654,6 +659,7 @@ impl Default for LabsSettings {
             vocabulary_files: false,
             vocabulary_menu: false,
             cohere_spellings: false,
+            cohere_clean_transcript: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

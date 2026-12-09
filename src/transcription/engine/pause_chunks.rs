@@ -560,6 +560,7 @@ impl Worker {
                 text,
                 source: Source::Chunked,
                 finish_ms,
+                verbatim_audio: None,
             }));
             return;
         }
@@ -592,6 +593,7 @@ impl Worker {
                 text,
                 source: Source::Chunked,
                 finish_ms,
+                verbatim_audio: None,
             }
         });
         self.publish_slot();

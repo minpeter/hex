@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 pub mod annotations;
 pub mod captures;
 mod deferred;
+pub mod diff;
 #[cfg(target_os = "macos")]
 pub(crate) mod paste_source;
 mod persistence;
@@ -143,6 +144,11 @@ pub struct HistoryEntry {
     pub kind: HistoryKind,
     /// Corrected local transcript before mode processing.
     pub raw_text: String,
+    /// Verbatim transcript from the speech model when Labs › Clean transcript
+    /// for Cohere 2 produced a cleaner `raw_text`, so History can show removed
+    /// fillers and false starts struck through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verbatim_text: Option<String>,
     /// Text that was actually inserted.
     pub final_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,6 +192,7 @@ impl HistoryEntry {
 
     fn text_bytes(&self) -> usize {
         self.raw_text.len()
+            + self.verbatim_text.as_ref().map_or(0, String::len)
             + self.final_text.len()
             + self
                 .versions
@@ -200,6 +207,10 @@ impl HistoryEntry {
     fn matches(&self, needle: &str, scratch: &mut String) -> bool {
         let mut matches_field = |field: &str| field_contains(field, needle, scratch);
         (self.raw_text != self.final_text && matches_field(&self.raw_text))
+            || self
+                .verbatim_text
+                .as_deref()
+                .is_some_and(&mut matches_field)
             || matches_field(&self.final_text)
             || self.application.as_deref().is_some_and(&mut matches_field)
             || self.model.as_deref().is_some_and(&mut matches_field)
@@ -535,6 +546,7 @@ impl HistoryStore {
             timestamp_ms: now_ms,
             kind: draft.kind,
             raw_text: truncated(&draft.raw_text, MAX_TEXT_BYTES),
+            verbatim_text: None,
             final_text: truncated(&draft.final_text, MAX_TEXT_BYTES),
             application: draft
                 .application
@@ -678,6 +690,24 @@ impl HistoryStore {
     /// there was one.
     pub fn restore_version(&mut self, id: u64, index: usize) -> io::Result<bool> {
         self.change(id, |entry| entry.restore(index))
+    }
+
+    /// Attaches the verbatim transcript from a background Cohere 2 pass to
+    /// entry `id` when it differs from `raw_text`, so History can show removed
+    /// fillers and false starts struck through.
+    pub fn set_verbatim(&mut self, id: u64, verbatim: String) -> io::Result<bool> {
+        let trimmed = verbatim.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let clipped = truncated(trimmed, MAX_TEXT_BYTES);
+        self.change(id, |entry| {
+            if entry.raw_text.trim() == clipped.as_str() {
+                return false;
+            }
+            entry.verbatim_text = Some(clipped);
+            true
+        })
     }
 
     /// Changes entry `id` and saves; a failed save keeps it as it was.

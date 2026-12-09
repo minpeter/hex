@@ -857,6 +857,23 @@ mod tests {
     }
 
     #[test]
+    fn the_cohere_clean_transcript_lab_is_an_output_lab_on_every_os_off_by_default() {
+        let feature = Feature::CohereCleanTranscript;
+        assert_eq!(feature.name(), "cohere-clean-transcript");
+        assert_eq!(feature.settings_key(), "labs.cohere_clean_transcript");
+        assert_eq!(feature.title(), "Clean transcript for Cohere 2");
+        assert_eq!(feature.group(), Group::Output);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(
+            Feature::for_settings_key("labs.cohere_clean_transcript"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_meeting_lifecycle_events_lab_is_a_meetings_lab_on_every_os_off_by_default() {
         let feature = Feature::MeetingLifecycleEvents;
         assert_eq!(feature.name(), "meeting-lifecycle-events");

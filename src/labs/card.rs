@@ -115,6 +115,7 @@ impl Feature {
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::CohereSpellings => "Vocabulary for Cohere 2",
+            Self::CohereCleanTranscript => "Clean transcript for Cohere 2",
         }
     }
 
@@ -434,6 +435,9 @@ impl Feature {
             }
             Self::CohereSpellings => {
                 "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings"
+            }
+            Self::CohereCleanTranscript => {
+                "Cohere Transcribe 2 and 2 Nano drop filler words and false starts inside the model, and History shows removed words struck through"
             }
         }
     }

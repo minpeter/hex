@@ -7,6 +7,58 @@ fn normalizes_spoken_numbers_and_punctuation() {
 }
 
 #[test]
+fn effective_transcript_style_honors_lab_dictation_style_and_explicit_overrides() {
+    use crate::app_settings::DictationStyle;
+    use transcribe_cpp::TranscriptStyle;
+
+    // Lab off or unsupported model stays at Default.
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Default, true, false, None),
+        TranscriptStyle::Default
+    );
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Default, false, true, None),
+        TranscriptStyle::Default
+    );
+
+    // Lab on + supporting model asks for native Clean.
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Default, true, true, None),
+        TranscriptStyle::Clean
+    );
+    assert_eq!(
+        effective_transcript_style(
+            TranscriptStyle::Default,
+            true,
+            true,
+            Some(DictationStyle::Polished)
+        ),
+        TranscriptStyle::Clean
+    );
+
+    // Dictation style Verbatim keeps Cohere verbatim.
+    assert_eq!(
+        effective_transcript_style(
+            TranscriptStyle::Default,
+            true,
+            true,
+            Some(DictationStyle::Verbatim)
+        ),
+        TranscriptStyle::Default
+    );
+
+    // Explicit caller override (e.g. background verbatim pass) always wins.
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Verbatim, true, true, None),
+        TranscriptStyle::Verbatim
+    );
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Clean, false, false, None),
+        TranscriptStyle::Clean
+    );
+}
+
+#[test]
 fn a_chunks_times_move_onto_the_clips_timeline_by_sample_position() {
     // Offsets come from where a range starts, never from how many chunks
     // produced text.

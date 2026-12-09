@@ -2540,6 +2540,29 @@ fn history_copy_writes_the_clipboard() {
 }
 
 #[test]
+fn history_cohere_diff_shows_when_lab_is_on_and_copies_verbatim() {
+    let mut rt = runtime("history-cohere-diff", true, PANE_SIZE);
+    assert!(
+        rt.find("verbatim-diff").is_some(),
+        "verbatim diff section renders while the lab is on"
+    );
+    tap(&mut rt, "history-copy-verbatim");
+    assert_eq!(
+        rt.copy_request.as_deref(),
+        Some("So um, the deploy failed because, uh, the the cache key changed.")
+    );
+    assert_eq!(rt.state.history.verbatim_copied, Some(2));
+
+    rt.update(|ui, _| ui.settings.labs.cohere_clean_transcript = false);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("verbatim-diff").is_none(),
+        "verbatim diff section hides when the lab is off"
+    );
+}
+
+#[test]
 fn history_search_without_matches_says_so() {
     use crate::history::{History, HistoryDraft, HistoryKind, HistoryRetention, HistoryStore};
     let directory = std::env::temp_dir().join(format!("hex-rune-history-{}", std::process::id()));

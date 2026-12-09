@@ -21,6 +21,7 @@ mod classic_indicator;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
+mod cohere_clean_transcript;
 mod cohere_spellings;
 mod cohere_v2;
 mod confirm_cancel;
@@ -469,6 +470,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(window_refresh::TRANSLATIONS)
         .chain(horizon_typing::TRANSLATIONS)
         .chain(cohere_spellings::TRANSLATIONS)
+        .chain(cohere_clean_transcript::TRANSLATIONS)
 }
 
 #[cfg(test)]

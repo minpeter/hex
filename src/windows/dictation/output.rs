@@ -91,6 +91,7 @@ pub(super) fn process_dictation_job(
     };
     let inference_started = Instant::now();
     let mut transcription_model = None;
+    let mut verbatim_audio = None;
     let transcription = job.transcript.wait().map(|transcribed| {
         tracing::info!(
             source = transcribed.source.label(),
@@ -99,6 +100,7 @@ pub(super) fn process_dictation_job(
             "transcribed Windows dictation"
         );
         transcription_model = transcribed.model;
+        verbatim_audio = transcribed.verbatim_audio;
         transcribed.text
     });
     let inference_ms = inference_started.elapsed().as_millis() as u64;
@@ -147,6 +149,7 @@ pub(super) fn process_dictation_job(
             inference_ms,
             total_started: started,
             recording: job.recording.take(),
+            verbatim_audio: verbatim_audio.take(),
             allow_yolo: job.by_shortcut,
         };
         let mut adapter = WindowsOutputAdapter {

@@ -633,6 +633,11 @@ impl LocalTranscriber {
         self.session.supports_streaming()
     }
 
+    /// Whether this model supports native verbatim/clean transcript styles.
+    pub(crate) fn supports_transcript_style(&self) -> bool {
+        self.session.supports_transcript_style()
+    }
+
     /// Re-probes the live stream when Labs › Faster live text or an env
     /// override changed, so the next capture streams with it.
     pub(crate) fn refresh_stream(&mut self) {
@@ -980,6 +985,26 @@ impl LocalTranscriber {
             Err(error) if self.gpu_failed(&error) => {
                 self.recover_on_cpu(&error)?;
                 run(self)
+            }
+            result => result,
+        }
+    }
+
+    /// Transcribes `samples` explicitly in verbatim style, bypassing Labs ›
+    /// Clean transcript for Cohere 2, so History can build a verbatim diff.
+    pub(crate) fn transcribe_verbatim(&mut self, samples: &[f32]) -> Result<String> {
+        let options = RunOptions {
+            transcript_style: transcribe_cpp::TranscriptStyle::Verbatim,
+            ..self.options.clone()
+        };
+        match self
+            .session
+            .transcribe_chunked(samples, &options, self.max_audio_samples)
+        {
+            Err(error) if self.gpu_failed(&error) => {
+                self.recover_on_cpu(&error)?;
+                self.session
+                    .transcribe_chunked(samples, &options, self.max_audio_samples)
             }
             result => result,
         }

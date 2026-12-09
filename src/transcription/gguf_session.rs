@@ -225,6 +225,9 @@ pub(crate) struct OfflineGgufSession {
     /// Whether the model's family can stream at all, whatever device it
     /// loaded on, read once from its capabilities.
     supports_streaming: bool,
+    /// Whether the model honors `RunOptions::transcript_style` (Cohere
+    /// Transcribe 2 verbatim vs clean).
+    supports_transcript_style: bool,
 }
 
 impl OfflineGgufSession {
@@ -244,6 +247,7 @@ impl OfflineGgufSession {
         let supports_streaming = model
             .capabilities()
             .is_ok_and(|capabilities| capabilities.supports_streaming);
+        let supports_transcript_style = model.supports(transcribe_cpp::Feature::TranscriptStyle);
         Ok(Self {
             model,
             session: Some(session),
@@ -256,6 +260,7 @@ impl OfflineGgufSession {
             stream_menus_read: false,
             stream_path: None,
             supports_streaming,
+            supports_transcript_style,
         })
     }
 
@@ -374,6 +379,11 @@ impl OfflineGgufSession {
     /// never streams is told apart from one whose device keeps it offline.
     pub(crate) fn supports_streaming(&self) -> bool {
         self.supports_streaming
+    }
+
+    /// Whether the model honors `RunOptions::transcript_style` (verbatim vs clean).
+    pub(crate) fn supports_transcript_style(&self) -> bool {
+        self.supports_transcript_style
     }
 
     /// The stream geometry this model streams with, as the last probe found
@@ -563,6 +573,20 @@ impl OfflineGgufSession {
         let options = match kind.takes_vocabulary() {
             true => self.with_vocabulary(options, false),
             false => Cow::Borrowed(options),
+        };
+        let style = effective_transcript_style(
+            options.transcript_style,
+            self.supports_transcript_style && kind.takes_vocabulary(),
+            crate::labs::cohere_clean_transcript(),
+            crate::labs::dictation_style(),
+        );
+        let options = if style != options.transcript_style {
+            Cow::Owned(transcribe_cpp::RunOptions {
+                transcript_style: style,
+                ..options.into_owned()
+            })
+        } else {
+            options
         };
         // Parakeet's engine bias already writes a term in place of an exact
         // "sounds like" spelling; a prompt model needs the spelling corrected
@@ -1041,6 +1065,28 @@ fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
     }
     if let Some(segment) = last_segment {
         segment.n_words = (segment.n_words - popped).max(0);
+    }
+}
+
+/// Resolves the `transcribe.cpp` transcript style for one run. An explicit
+/// non-default style on `RunOptions` always wins; otherwise Labs › Clean
+/// transcript for Cohere 2 asks supporting models for `Clean`, unless Labs ›
+/// Dictation style explicitly requests `Verbatim`.
+pub(crate) fn effective_transcript_style(
+    requested: transcribe_cpp::TranscriptStyle,
+    supports_style: bool,
+    clean_lab: bool,
+    dictation_style: Option<crate::app_settings::DictationStyle>,
+) -> transcribe_cpp::TranscriptStyle {
+    use crate::app_settings::DictationStyle;
+    use transcribe_cpp::TranscriptStyle;
+    if requested != TranscriptStyle::Default {
+        return requested;
+    }
+    if supports_style && clean_lab && dictation_style != Some(DictationStyle::Verbatim) {
+        TranscriptStyle::Clean
+    } else {
+        TranscriptStyle::Default
     }
 }
 

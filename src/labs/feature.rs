@@ -264,6 +264,7 @@ define_features! {
     MeetingLifecycleEvents => labs(meeting_lifecycle_events), "meeting-lifecycle-events", Meetings, Everyone, EVERY, 20261204;
     HorizonTyping => labs(horizon_typing), "horizon-typing", Output, Everyone, MACOS, 20261208;
     CohereSpellings => labs(cohere_spellings), "cohere-spellings", Dictation, Everyone, EVERY, 20261209;
+    CohereCleanTranscript => labs(cohere_clean_transcript), "cohere-clean-transcript", Output, Everyone, EVERY, 20261210;
 }
 
 impl Feature {

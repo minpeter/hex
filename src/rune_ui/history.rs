@@ -23,6 +23,7 @@ use crate::history::{History, HistoryEntry, HistoryKind, HistoryRetention, Trans
 use crate::transcription::models::TranscriptionModelId;
 
 mod audio;
+mod diff;
 mod heatmap;
 mod selection;
 mod stats;
@@ -51,6 +52,9 @@ pub(super) struct HistoryPane {
     /// confirmation.
     pub(super) delete_armed: Option<u64>,
     pub(super) copied: Option<u64>,
+    /// The entry whose Copy verbatim was pressed last (Labs › Clean transcript
+    /// for Cohere 2).
+    pub(super) verbatim_copied: Option<u64>,
     error: Option<String>,
     /// Labs › Dictation stats: every retained entry summed up, while on.
     pub(super) stats: Option<HistoryStats>,
@@ -305,6 +309,7 @@ impl HistoryPane {
                     timestamp_ms: now - minutes * 60_000 - 30_000,
                     kind,
                     raw_text: raw.into(),
+                    verbatim_text: None,
                     final_text: final_text.into(),
                     application: app.map(str::to_owned),
                     processing: None,
@@ -884,6 +889,7 @@ fn copy_action(ui: &Ui, p: Paint, id: u64, in_row: bool) -> El {
         if let Some(entry) = ui.history.entry(id) {
             tx.copy(entry.final_text.clone());
             ui.history.copied = Some(id);
+            ui.history.verbatim_copied = None;
             // One "Copied" at a time: this replaces Copy audio's check.
             ui.history.audio = None;
             ui.history.error = None;
@@ -1001,6 +1007,9 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             .color(p.text())
             .wrap(),
     );
+    if let Some(verbatim_diff) = diff::section(ui, p, entry) {
+        body = body.child(verbatim_diff);
+    }
     if entry.raw_text.trim() != entry.final_text.trim() {
         body = body.child(
             col()

@@ -416,6 +416,12 @@ pub(super) const KEYS: &[Key] = &[
          \"misheard as\" spellings after a whole-clip run; off, they ignore the vocabulary",
     ),
     key(
+        "labs.cohere_clean_transcript",
+        Kind::Bool,
+        "Labs: ask Cohere Transcribe 2 and 2 Nano for their native clean transcript and show \
+         removed verbatim words struck through in History; off, Cohere transcribes verbatim",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \

@@ -872,6 +872,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // Every OS writes each dictation in the chosen style after its
     // corrections and before its transformations.
     rows.push(row(Feature::DictationStyle, None));
+    rows.push(row(Feature::CohereCleanTranscript, None));
     // macOS reads the pass through Apple Intelligence: a managed lock keeps
     // the row it built (off, disabled, saying why), else the card says why.
     if caps.os == super::platform::Os::Macos {
@@ -1200,6 +1201,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingLifecycleEvents => "lab-meeting-lifecycle-events",
         Feature::HorizonTyping => "lab-horizon-typing",
         Feature::CohereSpellings => "lab-cohere-spellings",
+        Feature::CohereCleanTranscript => "lab-cohere-clean-transcript",
     }
 }
 

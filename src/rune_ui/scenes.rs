@@ -85,6 +85,24 @@ pub(super) const SCENES: &[Scene] = &[
         ui.history = history::HistoryPane::fixture();
         ui.pane = Pane::History;
     }),
+    // Labs › Clean transcript for Cohere 2: History detail showing removed
+    // fillers and false starts struck through inline with Copy verbatim.
+    ("history-cohere-diff", |ui| {
+        *ui = portal_fixture();
+        let mut pane = history::HistoryPane::fixture();
+        if let Some(entry) = pane.entries.iter_mut().find(|entry| entry.id == 2) {
+            entry.model = Some("Cohere Transcribe 2 Nano".into());
+            entry.raw_text = "The deploy failed because the cache key changed.".into();
+            entry.final_text = "The deploy failed because the cache key changed.".into();
+            entry.verbatim_text =
+                Some("So um, the deploy failed because, uh, the the cache key changed.".into());
+            entry.processing = None;
+        }
+        ui.history = pane;
+        ui.settings.labs.cohere_clean_transcript = true;
+        crate::labs::apply(&ui.settings.labs);
+        ui.pane = Pane::History;
+    }),
     // Labs › Dictation stats: the Stats button with its dialog open, the
     // year heatmap, and the hourly strip.
     ("history-stats", |ui| {

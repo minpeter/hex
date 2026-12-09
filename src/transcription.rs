@@ -219,6 +219,20 @@ impl WarmTranscriber {
         }
     }
 
+    pub(crate) fn supports_transcript_style(&self) -> bool {
+        matches!(&self.active, Some(Transcriber::Gguf(model)) if model.supports_transcript_style())
+    }
+
+    pub(crate) fn transcribe_verbatim(&mut self, mut samples: Vec<f32>) -> Result<String> {
+        match &mut self.active {
+            Some(Transcriber::Gguf(model)) => {
+                pad_gguf_samples(&mut samples, model.model_id());
+                model.transcribe_verbatim(&samples)
+            }
+            _ => Ok(String::new()),
+        }
+    }
+
     /// The selection of the warm model when it is a GGUF model.
     pub(crate) fn gguf_selection(&self) -> Option<&TranscriptionSelection> {
         match &self.active {

@@ -267,6 +267,10 @@ impl History {
         self.synced().restore_version(id, index)
     }
 
+    pub fn set_verbatim(&self, id: u64, verbatim: String) -> io::Result<bool> {
+        self.synced().set_verbatim(id, verbatim)
+    }
+
     pub fn recording_path(&self, id: u64) -> Option<PathBuf> {
         self.synced_read().recording_path(id)
     }

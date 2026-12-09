@@ -288,6 +288,10 @@ pub(crate) struct DeliveryInput {
     pub(crate) inference_ms: u64,
     pub(crate) total_started: Instant,
     pub(crate) recording: Option<Recording>,
+    /// Optional 16 kHz clip for a post-paste background verbatim pass (Labs ›
+    /// Clean transcript for Cohere 2) so History can show removed fillers
+    /// struck through without adding paste latency.
+    pub(crate) verbatim_audio: Option<Vec<f32>>,
     /// Whether this capture was started by a shortcut and is therefore
     /// eligible for Labs › YOLO mode.
     pub(crate) allow_yolo: bool,
@@ -432,12 +436,53 @@ pub(crate) fn record_history(
         model: crate::history::dictation_model(),
     };
     match history.record(draft) {
-        Ok(id) => id,
+        Ok(id) => {
+            if let (Some(entry_id), Some(audio)) = (id, input.verbatim_audio.take()) {
+                schedule_verbatim_diff(history.clone(), entry_id, audio);
+            }
+            id
+        }
         Err(error) => {
             tracing::warn!(%error, "could not record dictation history");
             None
         }
     }
+}
+
+/// Runs a low-priority verbatim pass on the shared transcription engine after
+/// pasting so History can show removed fillers and false starts struck through
+/// with zero added paste latency. Yields immediately if another dictation
+/// arrives first.
+fn schedule_verbatim_diff(history: History, entry_id: u64, audio: Vec<f32>) {
+    let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared() else {
+        return;
+    };
+    let _ = engine.background_pending(move |model| {
+        if !model.supports_transcript_style() {
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let result = {
+            let mut samples = audio;
+            crate::transcription::pad_gguf_samples(&mut samples, Some(model.model_id()));
+            model.transcribe_verbatim(&samples)
+        };
+        #[cfg(target_os = "macos")]
+        let result = model.transcribe_verbatim(audio);
+        match result {
+            Ok(verbatim) => {
+                if let Err(error) = history.set_verbatim(entry_id, verbatim) {
+                    tracing::warn!(%error, "could not store verbatim diff in history");
+                }
+            }
+            Err(error) => {
+                tracing::debug!(
+                    error = format!("{error:#}"),
+                    "background verbatim pass failed"
+                );
+            }
+        }
+    });
 }
 
 /// Resolves the dictation Paste Last should reinsert, or the canonical error
@@ -506,6 +551,7 @@ mod tests {
             inference_ms: 50,
             total_started: Instant::now(),
             recording: None,
+            verbatim_audio: None,
             allow_yolo: true,
         }
     }

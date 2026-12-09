@@ -346,6 +346,14 @@ pub fn cohere_spellings() -> bool {
     feature_on(Feature::CohereSpellings)
 }
 
+/// Labs › Clean transcript for Cohere 2: whole-clip Cohere Transcribe 2 and
+/// 2 Nano runs request the model's native clean transcript, and dictations
+/// capture the verbatim pass in the background so History can show removed
+/// fillers and false starts struck through (every OS; read per run).
+pub fn cohere_clean_transcript() -> bool {
+    feature_on(Feature::CohereCleanTranscript)
+}
+
 /// The menu bar's Vocabulary submenu: Add term…, the last saved terms, and
 /// Open vocabulary… (macOS; read each time the status item refreshes, as the
 /// menu opens, and by the menu's actions).

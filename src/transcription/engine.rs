@@ -271,6 +271,9 @@ pub struct Transcribed {
     pub source: Source,
     /// Time from the finish request to the final text.
     pub finish_ms: u64,
+    /// Cloned clip audio for a post-paste background verbatim pass when Labs ›
+    /// Clean transcript for Cohere 2 ran a native clean pass.
+    pub verbatim_audio: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1443,6 +1446,7 @@ impl Worker {
                         text,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
+                        verbatim_audio: None,
                     })),
                     Err(_) if job.cancel.is_cancelled() => {
                         job.finish(Err("transcription was abandoned".into()));
@@ -1517,6 +1521,14 @@ impl Worker {
             job.finish(Err(reason));
             return;
         };
+        let capture_verbatim = model.supports_transcript_style()
+            && crate::transcription::gguf_session::effective_transcript_style(
+                transcribe_cpp::TranscriptStyle::Default,
+                true,
+                crate::labs::cohere_clean_transcript(),
+                crate::labs::dictation_style(),
+            ) == transcribe_cpp::TranscriptStyle::Clean;
+        let verbatim_audio = capture_verbatim.then(|| clip.clone());
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, clip)
         })
@@ -1525,6 +1537,7 @@ impl Worker {
             text: text.trim().to_string(),
             source,
             finish_ms: started.elapsed().as_millis() as u64,
+            verbatim_audio,
         });
         // An offline run may switch the model (macOS activates a selection).
         self.publish_slot();
@@ -1686,6 +1699,7 @@ mod tests {
             source: Source::Stream,
             finish_ms: 0,
             model: None,
+            verbatim_audio: None,
         }));
         assert_eq!(dictation.wait().unwrap().source, Source::Stream);
         // The chunk waits to run after the stream.
@@ -2937,6 +2951,7 @@ mod tests {
                 source: Source::Offline,
                 finish_ms: 0,
                 model: None,
+                verbatim_audio: None,
             }));
         });
         assert_eq!(pending.wait().unwrap().text, "late but fine");

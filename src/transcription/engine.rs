@@ -49,6 +49,30 @@ fn model_id(model: &Model) -> Option<crate::transcription::models::Transcription
     }
 }
 
+/// Whether a completed dictation should keep its raw audio for a post-paste
+/// background verbatim pass (Labs › Clean transcript for Cohere 2).
+pub(super) fn should_capture_verbatim(model: &Model) -> bool {
+    captures_verbatim_audio(
+        model.supports_transcript_style(),
+        crate::labs::cohere_clean_transcript(),
+        crate::labs::dictation_style(),
+    )
+}
+
+pub(super) fn captures_verbatim_audio(
+    supports_transcript_style: bool,
+    clean_lab: bool,
+    dictation_style: Option<crate::app_settings::DictationStyle>,
+) -> bool {
+    supports_transcript_style
+        && crate::transcription::gguf_session::effective_transcript_style(
+            transcribe_cpp::TranscriptStyle::Default,
+            true,
+            clean_lab,
+            dictation_style,
+        ) == transcribe_cpp::TranscriptStyle::Clean
+}
+
 /// Transcribes a complete 16 kHz clip offline on the engine thread.
 pub(crate) type Offline = Box<dyn FnOnce(&mut Model, Vec<f32>) -> Result<String, String> + Send>;
 
@@ -1521,14 +1545,7 @@ impl Worker {
             job.finish(Err(reason));
             return;
         };
-        let capture_verbatim = model.supports_transcript_style()
-            && crate::transcription::gguf_session::effective_transcript_style(
-                transcribe_cpp::TranscriptStyle::Default,
-                true,
-                crate::labs::cohere_clean_transcript(),
-                crate::labs::dictation_style(),
-            ) == transcribe_cpp::TranscriptStyle::Clean;
-        let verbatim_audio = capture_verbatim.then(|| clip.clone());
+        let verbatim_audio = should_capture_verbatim(model).then(|| clip.clone());
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, clip)
         })

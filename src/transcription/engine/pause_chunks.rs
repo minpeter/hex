@@ -548,6 +548,11 @@ impl Worker {
         if tail_skipped {
             let text = join_transcripts(prefix, "", &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
+            let verbatim_audio = self
+                .slot
+                .model()
+                .is_some_and(super::should_capture_verbatim)
+                .then_some(clip);
             tracing::info!(
                 chunks,
                 tail_ms,
@@ -560,7 +565,7 @@ impl Worker {
                 text,
                 source: Source::Chunked,
                 finish_ms,
-                verbatim_audio: None,
+                verbatim_audio,
             }));
             return;
         }
@@ -573,6 +578,7 @@ impl Worker {
             job.finish(Err(reason));
             return;
         };
+        let verbatim_audio = super::should_capture_verbatim(model).then_some(clip);
         let tail = trim_leading_silence(tail);
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, tail)
@@ -593,7 +599,7 @@ impl Worker {
                 text,
                 source: Source::Chunked,
                 finish_ms,
-                verbatim_audio: None,
+                verbatim_audio,
             }
         });
         self.publish_slot();
@@ -1233,5 +1239,24 @@ mod tests {
         let _heard = crate::transcription::speech_detector::override_for_test(Some(true));
         let unheard = detector_heard_nothing(&tail);
         assert_eq!(drop_silence_phrase(unheard, "Okay.".into()), "Okay.");
+    }
+
+    #[test]
+    fn chunked_finish_captures_verbatim_only_when_clean_style_is_active() {
+        use crate::app_settings::DictationStyle;
+
+        assert!(super::super::captures_verbatim_audio(true, true, None));
+        assert!(super::super::captures_verbatim_audio(
+            true,
+            true,
+            Some(DictationStyle::Polished)
+        ));
+        assert!(!super::super::captures_verbatim_audio(false, true, None));
+        assert!(!super::super::captures_verbatim_audio(true, false, None));
+        assert!(!super::super::captures_verbatim_audio(
+            true,
+            true,
+            Some(DictationStyle::Verbatim)
+        ));
     }
 }

@@ -43,6 +43,7 @@ pub enum TranscriptionModelId {
     CohereTranscribe,
     CohereTranscribe2,
     CohereTranscribe2Nano,
+    KoasrNano450m,
     UnderdogBark3Pro,
     UnderdogBark3Clean,
     ParakeetUltra,
@@ -84,6 +85,7 @@ impl TranscriptionModelId {
             Self::CohereTranscribe => "cohere_transcribe",
             Self::CohereTranscribe2 => "cohere_transcribe_2",
             Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
+            Self::KoasrNano450m => "koasr_nano_450m",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
             Self::UnderdogBark3Clean => "underdog_bark_3_clean",
             Self::ParakeetUltra => "parakeet_ultra",
@@ -127,6 +129,7 @@ impl FromStr for TranscriptionModelId {
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
             "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
             "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
+            "koasr_nano_450m" => Ok(Self::KoasrNano450m),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
             "underdog_bark_3_clean" => Ok(Self::UnderdogBark3Clean),
             "parakeet_ultra" => Ok(Self::ParakeetUltra),
@@ -255,8 +258,9 @@ pub fn all_models() -> Vec<ModelRef> {
 pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
-        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
-        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, WhisperLargeV3Turbo,
+        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, KoasrNano450m,
+        NbWhisperMedium, ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B,
+        WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
@@ -266,8 +270,16 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "zh" => &[(Qwen3Asr06B, Recommended), (Qwen3Asr17B, MostAccurate)],
-        "yue" | "ko" => &[
+        "yue" => &[
             (Qwen3Asr06B, Recommended),
+            (WhisperLargeV3Turbo, Vocabulary),
+        ],
+        // FLEURS ko_kr test: 4.33% KoCER (v5.1.3 6-lang FLEURS mean 5.77%,
+        // HiKE 1,121 KO-EN code-switching 16.26% CER against Qwen3-ASR 0.6B's
+        // 27.82%, TeamUNIVA 16 kHz 3.33% against 4.88%, 74.21% filler removal,
+        // 0/290 silence hallucinations, and a smaller 503 MiB Q8_0 download).
+        "ko" => &[
+            (KoasrNano450m, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         // FLEURS Japanese test: Granite Speech 5.0 tied Whisper turbo
@@ -1187,6 +1199,32 @@ mod tests {
     }
 
     #[test]
+    fn korean_recommends_koasr_nano_450m_with_its_hint() {
+        use Recommendation::{Recommended, Vocabulary};
+        use TranscriptionModelId::{KoasrNano450m, WhisperLargeV3Turbo};
+        let korean: Vec<_> = choices_for_runtime("ko")
+            .into_iter()
+            .map(|choice| (choice.model.id, choice.recommendation))
+            .collect();
+        assert_eq!(
+            korean,
+            [
+                (KoasrNano450m, Recommended),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
+        let koasr = definition(KoasrNano450m);
+        assert_eq!(
+            koasr.language_choices(),
+            [AUTO_LANGUAGE, "en", "zh", "ja", "ko", "fr", "de"]
+        );
+        assert_eq!(koasr.runtime_language_hint("ko"), Some("ko"));
+        assert_eq!(koasr.runtime_language_hint(AUTO_LANGUAGE), None);
+        assert!(koasr.supports_language(AUTO_LANGUAGE));
+        assert_eq!(language_name("ko"), "Korean");
+    }
+
+    #[test]
     fn an_import_offers_every_language_it_declares_by_name() {
         let import = ModelDefinition {
             languages: Cow::Borrowed(&["en", "nn", "no"]),
@@ -1529,6 +1567,7 @@ mod tests {
                 TranscriptionModelId::CohereTranscribe2Nano,
                 "cohere_transcribe_2_nano",
             ),
+            (TranscriptionModelId::KoasrNano450m, "koasr_nano_450m"),
             (
                 TranscriptionModelId::UnderdogBark3Pro,
                 "underdog_bark_3_pro",
@@ -1647,7 +1686,7 @@ mod tests {
     fn weak_qwen_and_parakeet_languages_route_to_stronger_shipped_models() {
         use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
         use TranscriptionModelId::{
-            CohereTranscribe2, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
+            CohereTranscribe2, KoasrNano450m, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
         };
         assert_eq!(
             routing("el"),
@@ -1677,15 +1716,20 @@ mod tests {
             routing(AUTO_LANGUAGE),
             [(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)]
         );
-        for language in ["yue", "ko"] {
-            assert_eq!(
-                routing(language),
-                [
-                    (Qwen3Asr06B, Recommended),
-                    (WhisperLargeV3Turbo, Vocabulary)
-                ]
-            );
-        }
+        assert_eq!(
+            routing("yue"),
+            [
+                (Qwen3Asr06B, Recommended),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
+        assert_eq!(
+            routing("ko"),
+            [
+                (KoasrNano450m, Recommended),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
         assert_eq!(
             routing("vi"),
             [
@@ -1775,6 +1819,7 @@ mod tests {
         for id in [
             TranscriptionModelId::CohereTranscribe2,
             TranscriptionModelId::CohereTranscribe2Nano,
+            TranscriptionModelId::KoasrNano450m,
         ] {
             let cohere2 = definition(id);
             assert_eq!(cohere2.language_for("auto"), "auto");

@@ -14,8 +14,8 @@ use super::artifacts::{
     COHERE_2_ARTIFACT, COHERE_2_NANO_ARTIFACT, COHERE_ARTIFACT, COHERE_LANGUAGES,
     FLUID_SPEECH_PRO_ARTIFACT, GIGAAM_V3_E2E_RNNT_ARTIFACT, GRANITE_SPEECH_5_ARTIFACT,
     GRANITE_SPEECH_5_LANGUAGES, IVRIT_WHISPER_ARTIFACT, KB_WHISPER_MEDIUM_ARTIFACT,
-    NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT, NEMOTRON_3_5_LANGUAGES,
-    NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
+    KOASR_NANO_450M_ARTIFACT, NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT,
+    NEMOTRON_3_5_LANGUAGES, NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
     PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT, PARAKEET_V3_ARTIFACT,
     PARAKEET_V3_LANGUAGES, QWEN_1_7B_ARTIFACT, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT,
     UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT, WHISPER_ARTIFACT,
@@ -578,6 +578,23 @@ pub const MODELS: &[ModelDefinition] = &[
         streams: false,
         runtime: gguf(&COHERE_2_NANO_ARTIFACT),
         languages: languages(COHERE_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::KoasrNano450m,
+        name: text("KoASR Nano 450M"),
+        // Identical architecture and Q8_0 tensor layout as Cohere Transcribe 2
+        // Nano (580 F32 + 335 Q8_0 tensors, 527,797,280 bytes).
+        realtime: "~110x",
+        // FLEURS Korean test KoCER (`model_benchmarks`; v5.1.3 6-lang FLEURS
+        // mean 5.77%, HiKE 1,121 KO-EN code-switching 16.26% CER, TeamUNIVA
+        // 16 kHz 3.33%, Gate 6B 74.21% filler removal, 0/290 silence
+        // hallucinations).
+        word_error_rate: Some(4.33),
+        streams: false,
+        runtime: gguf(&KOASR_NANO_450M_ARTIFACT),
+        languages: languages(&["ko", "en", "ja", "zh", "de", "fr"]),
         accepts_language_hint: true,
         supports_language_detection: true,
     },

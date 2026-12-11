@@ -1143,6 +1143,7 @@ mod tests {
         for model in [
             TranscriptionModelId::CohereTranscribe2,
             TranscriptionModelId::CohereTranscribe2Nano,
+            TranscriptionModelId::KoasrNano450m,
             TranscriptionModelId::GigaAmV3,
             TranscriptionModelId::AppleSpeech,
         ] {

@@ -248,6 +248,7 @@ mod tests {
             Qwen3Asr17B,
             CohereTranscribe2,
             CohereTranscribe2Nano,
+            KoasrNano450m,
         ] {
             assert_eq!(kind(model), AutoLanguages::Pick, "{model:?}");
         }

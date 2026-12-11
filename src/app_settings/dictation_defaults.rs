@@ -152,6 +152,7 @@ mod tests {
             TranscriptionModelId::Qwen3Asr17B,
             TranscriptionModelId::CohereTranscribe2,
             TranscriptionModelId::CohereTranscribe2Nano,
+            TranscriptionModelId::KoasrNano450m,
         ] {
             settings.transcription.model = model;
             assert!(clean_up_may_run(&settings), "{model:?}");

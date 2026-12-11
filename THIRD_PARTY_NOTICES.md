@@ -268,6 +268,17 @@ Hex does not ship the weights.
 
 License: https://www.apache.org/licenses/LICENSE-2.0
 
+## KoASR Nano 450M
+
+Woonggi Min's commercial-safe Korean and multilingual fine-tune of Cohere
+Transcribe 2.0 Nano (`minpeter/koasr-nano-450m`, `v5.1.3`), converted to GGUF
+and quantized to Q8_0 with F32-pinned 10 ms alignment tensors. The Apache
+License 2.0. Hex downloads `koasr-nano-450m-v5.1.3-Q8_0.gguf` from
+https://huggingface.co/minpeter/koasr-nano-450m-gguf/tree/f052263e538c844f503483e1acc9aaec262c75d9
+and does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
 ## Underdog Bark 3.0 Pro and Clean
 
 Conway Research's Underdog Bark 3.0 Pro and Clean

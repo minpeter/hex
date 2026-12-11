@@ -7,6 +7,7 @@
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Cohere 2.0 in 14 languages, with auto-detect and word timing", ["Cohere 2.0 w 14 językach, z wykrywaniem języka i czasem słów", "Cohere 2.0，支持 14 种语言，含自动检测与词级时间戳", "14 言語対応の Cohere 2.0。自動検出と単語タイミング付き", "Cohere 2.0 in 14 Sprachen, mit Spracherkennung und Wortzeiten", "Cohere 2.0 en 14 idiomas, con detección automática y tiempos por palabra", "Cohere 2.0 для 14 мов, з автовизначенням і таймінгом слів"]),
     ("Smaller, faster Cohere 2.0 in 14 languages", ["Mniejszy, szybszy Cohere 2.0 w 14 językach", "更小、更快的 Cohere 2.0，支持 14 种语言", "より小さく高速な 14 言語対応 Cohere 2.0", "Kleineres, schnelleres Cohere 2.0 in 14 Sprachen", "Cohere 2.0 más pequeño y rápido en 14 idiomas", "Менша й швидша Cohere 2.0 для 14 мов"]),
+    ("Cohere 2.0 Nano, tuned for Korean with filler cleanup", ["Cohere 2.0 Nano, dostrojony do koreańskiego z usuwaniem wtrąceń", "针对韩语微调的 Cohere 2.0 Nano，支持口语填充词清理", "韓国語向けに調整され、フィラー除去を備えた Cohere 2.0 Nano", "Cohere 2.0 Nano, für Koreanisch abgestimmt mit Füllwort-Bereinigung", "Cohere 2.0 Nano, ajustado para coreano con limpieza de muletillas", "Cohere 2.0 Nano, налаштована для корейської з очищенням слів-паразитів"]),
 ];
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
@@ -17,6 +18,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "Smaller, faster Cohere 2.0 in 14 languages",
         "Cohere 2.0 plus petit et plus rapide en 14 langues",
+    ),
+    (
+        "Cohere 2.0 Nano, tuned for Korean with filler cleanup",
+        "Cohere 2.0 Nano, affiné pour le coréen avec nettoyage des hésitations",
     ),
 ];
 
@@ -29,6 +34,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Smaller, faster Cohere 2.0 in 14 languages",
         "Cohere 2.0 menor e mais rápido em 14 idiomas",
     ),
+    (
+        "Cohere 2.0 Nano, tuned for Korean with filler cleanup",
+        "Cohere 2.0 Nano, ajustado para coreano com limpeza de muletas",
+    ),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
@@ -39,6 +48,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     (
         "Smaller, faster Cohere 2.0 in 14 languages",
         "Более компактная и быстрая Cohere 2.0 на 14 языках",
+    ),
+    (
+        "Cohere 2.0 Nano, tuned for Korean with filler cleanup",
+        "Cohere 2.0 Nano, дообученная для корейского с очисткой слов-паразитов",
     ),
 ];
 
@@ -51,6 +64,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Smaller, faster Cohere 2.0 in 14 languages",
         "Kisebb, gyorsabb Cohere 2.0 14 nyelven",
     ),
+    (
+        "Cohere 2.0 Nano, tuned for Korean with filler cleanup",
+        "Koreai nyelvre hangolt Cohere 2.0 Nano töltelékszavak eltávolításával",
+    ),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
@@ -61,5 +78,9 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Smaller, faster Cohere 2.0 in 14 languages",
         "14 dilde daha küçük ve daha hızlı Cohere 2.0",
+    ),
+    (
+        "Cohere 2.0 Nano, tuned for Korean with filler cleanup",
+        "Korece için ince ayarlı, dolgu kelimesi temizlemeli Cohere 2.0 Nano",
     ),
 ];

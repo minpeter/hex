@@ -173,6 +173,21 @@ pub(super) const COHERE_2_NANO_ARTIFACT: GgufArtifact = GgufArtifact {
     architecture: "cohere_v2",
     variant: Cow::Borrowed("cohere-transcribe-2.0-nano"),
 };
+// Woonggi Min's commercial-safe Korean & multilingual fine-tune of Cohere
+// Transcribe 2.0 Nano (Apache-2.0, 0% AI Hub, 0% Google SVQ), from
+// minpeter/koasr-nano-450m at f090cc1d. Converted with transcribe.cpp's
+// Cohere v2 converter with all 33 10 ms alignment tensors pinned to F32
+// and quantized to Q8_0 (580 F32 + 335 Q8_0 tensors).
+pub(super) const KOASR_NANO_450M_ARTIFACT: GgufArtifact = GgufArtifact {
+    filename: Cow::Borrowed("koasr-nano-450m-v4-Q8_0.gguf"),
+    stored_as: None,
+    revision: "9a077e80f7e0ad2fd8c9d877235b5e6fa9fe1065",
+    repository: "minpeter/koasr-nano-450m-gguf",
+    bytes: 527_797_280,
+    sha256: Cow::Borrowed("f818d145b76e60d878f74719195a9c6eb620f9f8fa6a5dda5f9395144684f111"),
+    architecture: "cohere_v2",
+    variant: Cow::Borrowed("cohere-transcribe-2.0-nano"),
+};
 // Conway Research's Parakeet TDT v3 fine-tunes (CC-BY-4.0), converted to
 // Q8_0 with transcribe.cpp's Parakeet converter; each repository holds the
 // recipe.

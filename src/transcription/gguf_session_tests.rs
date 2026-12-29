@@ -797,6 +797,13 @@ fn a_spellings_only_model_corrects_without_a_vocabulary_slot() {
         RunKind::Transcript,
         true
     ));
+    let cohere = VocabularySlot::CohereTerms {
+        max_terms: 24,
+        max_chars: 300,
+    };
+    assert!(corrects_sounds_like(cohere, RunKind::Transcript, true));
+    assert!(!corrects_sounds_like(cohere, RunKind::Transcript, false));
+    assert!(!corrects_sounds_like(cohere, RunKind::Warmup, true));
     // Parakeet's engine already swaps the exact spelling.
     assert!(!corrects_sounds_like(
         VocabularySlot::Bias,

@@ -140,6 +140,13 @@ enum VocabularySlot {
         max_terms: usize,
         max_chars: usize,
     },
+    /// Cohere Transcribe 2's `<|startofcontext|>` `RunOptions::vocabulary` list
+    /// (comma-joined in `transcribe.cpp`), gated per run by Labs › Vocabulary
+    /// for Cohere 2 and Vocabulary boost.
+    CohereTerms {
+        max_terms: usize,
+        max_chars: usize,
+    },
     /// The context prompt (Whisper), bounded to this many characters.
     Prompt(usize),
     None,
@@ -160,6 +167,12 @@ impl VocabularySlot {
             return Self::Terms {
                 max_terms: crate::dictation::vocabulary::MAX_QWEN_TERMS,
                 max_chars: crate::dictation::vocabulary::QWEN_VOCABULARY_CHARS,
+            };
+        }
+        if architecture == "cohere_v2" && model.supports(transcribe_cpp::Feature::Vocabulary) {
+            return Self::CohereTerms {
+                max_terms: crate::dictation::vocabulary::MAX_COHERE_V2_TERMS,
+                max_chars: crate::dictation::vocabulary::COHERE_V2_VOCABULARY_CHARS,
             };
         }
         if !model.supports(transcribe_cpp::Feature::ContextPrompt) {
@@ -191,7 +204,7 @@ fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_onl
     kind.takes_vocabulary()
         && match vocabulary {
             VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. } => true,
-            VocabularySlot::None => spellings_only,
+            VocabularySlot::CohereTerms { .. } | VocabularySlot::None => spellings_only,
             VocabularySlot::Bias => false,
         }
 }
@@ -294,6 +307,23 @@ impl OfflineGgufSession {
                 max_terms,
                 max_chars,
             } if !stream && options.vocabulary.is_empty() => {
+                let terms = crate::dictation::vocabulary::transcription_terms(max_terms, max_chars);
+                if terms.is_empty() {
+                    Cow::Borrowed(options)
+                } else {
+                    Cow::Owned(transcribe_cpp::RunOptions {
+                        vocabulary: terms,
+                        ..options.clone()
+                    })
+                }
+            }
+            VocabularySlot::CohereTerms {
+                max_terms,
+                max_chars,
+            } if !stream
+                && options.vocabulary.is_empty()
+                && crate::dictation::vocabulary::cohere_vocabulary_enabled() =>
+            {
                 let terms = crate::dictation::vocabulary::transcription_terms(max_terms, max_chars);
                 if terms.is_empty() {
                     Cow::Borrowed(options)
@@ -605,8 +635,10 @@ impl OfflineGgufSession {
                 // options keeps that true by construction.
                 if let Some(prompt) = &options.prompt {
                     drop_prompt_echo(&mut transcript, prompt);
-                } else if matches!(self.vocabulary, VocabularySlot::Terms { .. })
-                    && !options.vocabulary.is_empty()
+                } else if matches!(
+                    self.vocabulary,
+                    VocabularySlot::Terms { .. } | VocabularySlot::CohereTerms { .. }
+                ) && !options.vocabulary.is_empty()
                 {
                     drop_vocabulary_echo(&mut transcript, &options.vocabulary);
                 }

@@ -261,10 +261,14 @@ pub(crate) fn uses_terms() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn uses_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
     let definition = crate::transcription::models::definition(model);
-    terms_used(
-        definition.vocabulary_use(),
-        VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
-    )
+    let boost = VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed));
+    let cohere_terms = matches!(
+        &definition.runtime,
+        crate::transcription::models::ModelRuntime::Gguf(artifact)
+            if spellings_only_architecture(artifact.architecture)
+    ) && crate::labs::cohere_spellings()
+        && boost != VocabularyBoost::Off;
+    terms_used(definition.vocabulary_use(), boost) || cohere_terms
 }
 
 /// Whether a live stream of `model` compiles and rescores vocabulary terms
@@ -458,11 +462,19 @@ fn spelling_is_usable(spelling: &str) -> bool {
         >= 2
 }
 
-/// Whether a model of this architecture, which takes no vocabulary, still
-/// has its listed "sounds like" spellings corrected after a whole-clip run:
-/// Cohere Transcribe 2 and 2 Nano (`cohere_v2`), with Labs › Vocabulary with
-/// Cohere Transcribe 2 on. Read per run, so the toggle applies from the next
-/// one.
+/// Whether a Cohere Transcribe 2 (`cohere_v2`) whole-clip run sends
+/// vocabulary terms into its `<|startofcontext|>` slot: Labs › Vocabulary for
+/// Cohere 2 on, and Vocabulary boost not Off. Read per run so toggling either
+/// setting takes effect on the next dictation without reloading the model.
+pub(crate) fn cohere_vocabulary_enabled() -> bool {
+    crate::labs::cohere_spellings()
+        && VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)) != VocabularyBoost::Off
+}
+
+/// Whether a model of this architecture, which takes no default vocabulary,
+/// still has its listed "sounds like" spellings corrected after a whole-clip
+/// run: Cohere Transcribe 2 and 2 Nano (`cohere_v2`), with Labs › Vocabulary
+/// for Cohere 2 on. Read per run, so the toggle applies from the next one.
 pub(crate) fn corrects_spellings_only(architecture: &str) -> bool {
     spellings_only_architecture(architecture) && crate::labs::cohere_spellings()
 }
@@ -506,6 +518,11 @@ fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLike
 /// slot, preventing long screen-term lists from triggering prompt echoes.
 pub(crate) const MAX_QWEN_TERMS: usize = 48;
 pub(crate) const QWEN_VOCABULARY_CHARS: usize = 1_000;
+
+/// Maximum vocabulary terms passed to Cohere Transcribe 2's `<|startofcontext|>`
+/// slot (bounded to an 80-token engine budget in `transcribe.cpp`).
+pub(crate) const MAX_COHERE_V2_TERMS: usize = 24;
+pub(crate) const COHERE_V2_VOCABULARY_CHARS: usize = 300;
 
 pub(crate) fn prompt_chars(architecture: &str) -> Option<usize> {
     match architecture {

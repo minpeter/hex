@@ -108,6 +108,9 @@ The window opens at 980×760 logical pixels and floats on tiling window
 managers with no window rule: it maps with its minimum size equal to its
 maximum, which sway, Hyprland, niri, and X11 managers such as i3 float, then
 drops the maximum so you can resize it down to 860×560 or up to any size.
+When the smallest connected screen can't fit 980×760 with room for a panel
+(a 1920×1080 screen at 1.6× is 1200×675), a closed window opens as large as
+fits that screen instead, never under 860×560.
 macOS and Windows open the same resizable window.
 
 Settings live in `settings.json` in Hex's data directory, the same file macOS
@@ -290,6 +293,10 @@ curl -fsSL https://anoma.ly/hex/files/install-linux.sh | sh -s -- uninstall
 ```
 
 or, with a saved copy of the installer, `sh install-linux.sh uninstall`.
+If you use Hex's GNOME keyboard shortcuts (GNOME 46 and older), first choose
+Settings › Desktop shortcuts › **Remove** so Hex takes its entries out of
+GNOME Settings › Keyboard › Custom Shortcuts; stopping Hex leaves them in
+place.
 
 ### Upgrading from 2.3.1
 
@@ -416,6 +423,16 @@ on the shortcut press without pre-roll. **While dictating** can mute the default
 output through `wpctl` (PipeWire) or `pactl` (PulseAudio), or pause playing
 MPRIS media players over D-Bus, once the hold passes 300 ms, so shortcut chords
 and short taps never do; Hex restores only what it changed.
+General's **Microphone** list and `hex devices` name the sound server's
+microphones when `pactl` can list them (PipeWire's PulseAudio server or
+PulseAudio), since the sound server holds the cards and ALSA's own devices for
+them would not open. Hex opens ALSA's default device and moves its own stream
+to the microphone you picked. Without `pactl`, the list names ALSA's devices.
+A microphone saved earlier under an ALSA name stays chosen and opens as before.
+While a picked microphone won't open (or Hex's stream can't be moved to it),
+System default records and Hex keeps trying the picked one every few seconds,
+warning once rather than on every try.
+
 Cancelling shortcut capture preserves the old binding unless the new binding
 has already been saved; listening resumes only if it was previously running.
 
@@ -581,8 +598,17 @@ into GNOME Settings › Keyboard › Custom Shortcuts with your shortcuts:
 dictation toggles), `hex paste-last`, `hex typed-text` while Transform typed
 text is on and its shortcut is bound, and `hex annotate toggle` while Annotate
 is on. Hex removes them while it's disabled and puts them back when you enable
-it; **Remove** takes them out for good. Keys you change in GNOME Settings stay.
-Hex never touches your other custom shortcuts.
+it; **Remove** takes them out for good. Quitting, restarting, or updating Hex
+leaves them in place (they do nothing while Hex isn't running), and Hex writes
+only entries that changed. Before uninstalling Hex, choose **Remove** so its
+entries don't stay behind. Keys you change in GNOME Settings stay. Hex never
+touches your other custom shortcuts.
+
+If GNOME custom shortcuts stop firing while their commands still work from a
+terminal, and `journalctl --user` shows `gsd-media-keys` logging `Could not
+find accelerator for accel id`, GNOME's shortcut daemon is holding a stale
+key. Restart it with `pkill gsd-media-keys; systemctl --user start
+org.gnome.SettingsDaemon.MediaKeys.target`.
 
 `hex dictation stop --print` stops the same way, then waits up to 60 s and
 writes the transcript to stdout instead of pasting it, after the same

@@ -74,6 +74,7 @@ final class FullKeyboardEngine {
                 suggestionWorker.invalidate()
                 continuationCache = nil
                 wordStartMass = nil
+                stripState.language = nil
                 autocorrect.contextModel = letterOdds
                 primeWordStarts()
             }
@@ -83,9 +84,9 @@ final class FullKeyboardEngine {
     var letterReach: CGFloat = 5
     /// Nats of odds (ln of how many times likelier) a letter needs for each point it claims.
     var letterOddsPerPoint = 0.8
-    private var continuationCache: (prefix: [UInt8], mass: [Double]?)?
+    var continuationCache: (prefix: [UInt8], mass: [Double]?)?
     /// The first letters' frequencies, the costliest to add up (every word), kept apart.
-    private var wordStartMass: [Double]??
+    var wordStartMass: [Double]??
 
     private(set) var activeAccentMenu: AccentMenu?
     private var activeAccentTouchID: Int?
@@ -95,6 +96,7 @@ final class FullKeyboardEngine {
     /// types the key's own); then the cell under the finger is the one.
     private var accentOpenCell: Int?
     private(set) var suggestions: [KeyboardSuggestion] = []
+    private var stripState = SuggestionStripState()
 
     let suggestionWorker: SuggestionWorker
     private let continuationWorker: SuggestionWorker
@@ -112,7 +114,7 @@ final class FullKeyboardEngine {
     }
     /// Record typing logs (Privacy › Advanced); nil while it is off, in fields it skips, and in the
     /// app's fixtures. Every call through it is skipped (arguments too) while nil.
-    var typingLog: TypingLogger?
+    var typingLog: TypingLogger? { didSet { autocorrect.recordsNeuralDiagnostic = typingLog != nil } }
     /// Adaptive touch (Labs): personal key centres for Spatial autocorrect, in place of
     /// `tapOffsets`, learned from taps with evidence of what you meant. Nil while off.
     var adaptiveTouch: AdaptiveTouch? {
@@ -396,7 +398,10 @@ final class FullKeyboardEngine {
     var stripDecodeUs = 0
     var spaceDecodeUs = 0
 
-    func refreshSuggestions() {
+    /// `neuralReady`: the typing model's odds for this boundary just arrived
+    /// (`neuralBoundaryReady`). The strip keeps what it shows until the search that reads
+    /// them is done, rather than borrowing the empty left slot first and flickering.
+    func refreshSuggestions(neuralReady: Bool = false) {
         if batchDepth > 0 {
             needsBatchedSuggestionRefresh = true
             return
@@ -404,6 +409,8 @@ final class FullKeyboardEngine {
         suggestionWorker.invalidate()
         syncLearning()
         if let swipeSuggestions {
+            if !isSwiping { syncTypingLM(before: swipeLeftContext) }
+            stripState.clear(contextPrefix: nil, layoutRevision: layoutRevision, language: autocorrect.language)
             publishSuggestions(displayed(swipeSuggestions))
             return
         }
@@ -429,18 +436,27 @@ final class FullKeyboardEngine {
         let model = letterOdds
         let prefix = model?.encode(token.lowercased())
         let layoutRevision = layoutRevision
-        // A tap on a strip cell from the previous word must never replace this new buffer.
-        publishSuggestions(displayed(offeringRevert([KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral)])))
+        // Keep slots 1–2 visually stable while the background search runs; stale tail taps are
+        // rejected via `stripState` until `finishSuggestions` publishes the current buffer's results.
+        if !neuralReady && suggestionWorker.execution != .immediate {
+            let tail = stripState.carriedTail(
+                before: before, token: token, current: suggestions,
+                layoutRevision: layoutRevision, language: autocorrect.language, display: displayed
+            )
+            let literal = KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral)
+            publishSuggestions(displayed(offeringRevert([literal] + tail)))
+        }
+        let needsMass = prefix != nil && continuationCache?.prefix != prefix
         suggestionWorker.submit({
             let started = DispatchTime.now().uptimeNanoseconds
             let results = (mine.run(), theirs?.run())
-            let mass = prefix.flatMap { model?.continuations(after: $0) }
+            let mass: [Double]?? = needsMass ? .some(prefix.flatMap { model?.continuations(after: $0) }) : nil
             return (results, mass, Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000))
         }, completion: { [weak self] result in
             guard let self, self.stripBefore == before, self.layoutRevision == layoutRevision,
                   self.letterOdds === model, self.autocorrect.workingPartner === partner else { return }
             self.stripDecodeUs = result.2
-            if let prefix { self.continuationCache = (prefix, result.1) }
+            if let prefix, let computed = result.1 { self.continuationCache = (prefix, computed) }
             self.autocorrect.preparedSuggestions = result.0.0
             partner?.preparedSuggestions = result.0.1
             defer {
@@ -452,6 +468,7 @@ final class FullKeyboardEngine {
     }
 
     private func finishSuggestions(before: String?, field: KeyboardFieldKind, type: UITextAutocorrectionType?, capitalizes: Bool) {
+        stripState.recordFresh(before: before, layoutRevision: layoutRevision, language: autocorrect.language)
         publishSuggestions(displayed(offeringRevert(autocorrect.suggestions(
             beforeInput: before, field: field, autocorrectionType: type,
             predictionModel: letterOdds, capitalizesNext: capitalizes
@@ -483,6 +500,7 @@ final class FullKeyboardEngine {
            AutocorrectEngine.currentToken(in: typingContext) != nil
             || typingContext.map({ !($0.isEmpty || $0.last == " " || $0.last!.isNewline) }) == true
             || !suggestions.contains(suggestion) { return }
+        if stripState.rejects(suggestion) { return }
         // The strip shows a swipe's readings: mid-swipe they're only shown, after it one
         // takes the swiped word's place.
         if isSwiping { return }
@@ -551,21 +569,6 @@ final class FullKeyboardEngine {
         adaptiveTouch?.forget()
         learning?.didFinish(word: AutocorrectEngine.currentToken(in: typingContext), language: autocorrect.language.rawValue)
         insert(text, source: source)
-    }
-
-    /// The word list's next-letter frequencies after the word being typed, or nil when they
-    /// can't help: inside something that isn't a word, or a word the list doesn't have.
-    func continuationMass(_ model: TypingDecoderModel) -> [Double]? {
-        let before = typingContext ?? ""
-        let token = AutocorrectEngine.currentToken(in: before)
-        if token == nil, let last = before.last, last.isLetter || last.isNumber || last == "'" { return nil }
-        guard let prefix = model.encode((token ?? "").lowercased()) else { return nil }
-        if prefix.isEmpty {
-            if let cached = wordStartMass { return cached }
-            return nil
-        }
-        if let cache = continuationCache, cache.prefix == prefix { return cache.mass }
-        return nil
     }
 
     // MARK: - Touches
@@ -804,7 +807,7 @@ final class FullKeyboardEngine {
         // A touch your own centres claimed came down farther from its key than the letter
         // odds reach: it keeps the key through the same few points of drift from there.
         let borderCushion: CGFloat = touch.claimed
-            ? max(letterReach, adaptiveHitTest ? touch.claimReach + letterReach : 0) : Self.characterBorderCushion
+            ? max(letterReach, adaptiveHitTest && !hitOffsets.isEmpty ? touch.claimReach + letterReach : 0) : Self.characterBorderCushion
         if !fastMidWordRoll, touch.key.character != nil, !touch.committed,
            let under = layout.hitTest(point), under.character != nil, under.kind != touch.key.kind,
            Self.distance(from: point, to: touch.key.hitFrame) >= borderCushion {
@@ -1074,10 +1077,10 @@ final class FullKeyboardEngine {
             shift.didTypeOneShot()
             return
         }
-        spaceBeforeNextWord(character)
         // The Dvorak punctuation keys' symbols follow a shift you pressed, or caps lock, not
         // auto-capitalization; the docked iPad's two-symbol keys have always followed both.
         let shifted = layout.metrics.pad?.isDocked == true || shift.isUserShift ? key.shifted : nil
+        spaceBeforeNextWord(layerState.layer == .letters && shift.isUppercase ? shifted ?? character : character)
         var text = layerState.layer == .letters && shift.isUppercase ? shifted ?? character.uppercased() : character
         if layerState.layer == .letters {
             shift.didType()
@@ -1252,7 +1255,7 @@ final class FullKeyboardEngine {
             TypingLogField("deleted", .string(fix.original)),
             TypingLogField("inserted", .string(inserted)),
         ]
-        fields += correctionFeatures(from: fix.original, to: word)
+        fields += correctionFeatures(from: fix.original, to: word) + forwardLMFields(before: prefix, replacement: word, sureOnly: sureOnly)
         fields.append(TypingLogField("decode_us", .int(decodeUs)))
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
         typingLog?.edit("autocorrect", fields)
@@ -1297,7 +1300,8 @@ final class FullKeyboardEngine {
         spaceDecodeUs = 0
         commitHangulComposition()
         // Space never autocorrects a swiped word: it is a reading, not a typo.
-        let afterSwipe = swipedWord != nil
+        let previousSwiped = swipedWord
+        let afterSwipe = previousSwiped != nil
         swipedWord = nil
         let now = clock()
         if let before = suggestionSpaceBefore {
@@ -1358,6 +1362,7 @@ final class FullKeyboardEngine {
         }
         insert(ending, source: "key")
         if !afterSwipe, let token { rememberFinishedWord(typed: token, taps: taps, space: point) }
+        else if let previousSwiped, ending == " " { rememberFinishedSwipedWord(previousSwiped) }
         lastSpaceAt = now
         typingLog?.context("space")
     }

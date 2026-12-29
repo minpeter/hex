@@ -326,6 +326,7 @@ pub(crate) fn run(
                     inference_ms,
                     started,
                     job.recording.take(),
+                    transcribed.verbatim_audio,
                     job.typing.take(),
                     context,
                     job.by_shortcut,
@@ -1401,13 +1402,19 @@ fn submit_capture(
         }
         Finish::Transcribe(mut clip) => {
             let audio_ms = clip.duration_ms();
-            let stream = clip.take_stream();
+            let mut stream = clip.take_stream();
             let pause_chunks = clip.take_pause_chunks();
             let samples = clip.into_transcription_samples();
             let language = engine
                 .held_selection()
                 .unwrap_or_else(|| crate::app_settings::transcription_selection().1)
                 .language;
+            if let Some(stream) = &mut stream {
+                stream.set_punctuates_downstream(crate::dictation::cleanup::will_punctuate(
+                    !flavour.raw(),
+                    &language,
+                ));
+            }
             let recording = crate::history::Recording::keep(&samples);
             let job = OutputJob::Dictation(Box::new(Job {
                 transcript: engine.finish(stream, pause_chunks, samples)?,
@@ -1970,6 +1977,7 @@ mod tests {
             2_000,
             0,
             Instant::now(),
+            None,
             None,
             None,
             Default::default(),

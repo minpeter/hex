@@ -143,6 +143,7 @@ impl DictationOutput {
         inference_ms: u64,
         started: Instant,
         recording: Option<crate::history::Recording>,
+        verbatim_audio: Option<Vec<f32>>,
         typing: Option<crate::linux::live_typing::Session>,
         context: crate::dictation::context::ContextSnapshot,
         by_shortcut: bool,
@@ -175,6 +176,7 @@ impl DictationOutput {
             inference_ms,
             total_started: started,
             recording,
+            verbatim_audio,
             allow_yolo: by_shortcut,
         };
         let mut adapter = LinuxOutputAdapter {

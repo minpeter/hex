@@ -254,6 +254,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     #[cfg(hex_capture)]
     ("Could not update Annotate:", ["Nie udało się zaktualizować Adnotacji:", "无法更新 Annotate：", "Annotate を更新できませんでした:", "Annotate konnte nicht aktualisiert werden:", "No se pudo actualizar Annotate:", "Не вдалося оновити Annotate:"]),
     #[cfg(hex_capture)]
+    ("Dictation model", ["Model dyktowania", "听写模型", "音声入力モデル", "Diktiermodell", "Modelo de dictado", "Модель диктування"]),
+    #[cfg(hex_capture)]
     ("Uses Hex's dictation model", ["Używa modelu dyktowania Hex", "使用 Hex 的听写模型", "Hex の音声入力モデルを使用", "Verwendet Hex' Diktiermodell", "Usa el modelo de dictado de Hex", "Використовує модель диктування Hex"]),
     #[cfg(hex_capture)]
     ("Apple's speech recognizer", ["Rozpoznawanie mowy Apple", "Apple 语音识别", "Apple の音声認識", "Apples Spracherkennung", "Reconocimiento de voz de Apple", "Розпізнавання мовлення Apple"]),
@@ -470,6 +472,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Default", ["Domyślny", "默认", "既定", "Standard", "Predeterminado", "Типово"]),
     ("Automatic", ["Automatyczny", "自动", "自動", "Automatisch", "Automático", "Автоматично"]),
     ("Version {}", ["Wersja {}", "版本 {}", "バージョン {}", "Version {}", "Versión {}", "Версія {}"]),
+    ("v{}", ["v{}", "v{}", "v{}", "v{}", "v{}", "v{}"]),
     ("Hold", ["Przytrzymaj", "按住", "押しながら", "Halte", "Mantén", "Утримувати"]),
     ("Activity", ["Aktywność", "活动", "アクティビティ", "Aktivität", "Actividad", "Активність"]),
     ("Voice commands", ["Polecenia głosowe", "语音命令", "音声コマンド", "Sprachbefehle", "Comandos de voz", "Голосові команди"]),
@@ -813,6 +816,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Local build · updates off", ["Lokalna kompilacja · aktualizacje wyłączone", "本地构建 · 更新已关闭", "ローカルビルド · 更新はオフ", "Lokaler Build · Updates aus", "Compilación local · actualizaciones desactivadas", "Локальна збірка · оновлення вимкнено"]),
     ("Updated from your source checkout", ["Aktualizowany z Twojej kopii źródeł", "通过你的源代码检出更新", "ソースのチェックアウトから更新します", "Wird aus deinem Quellcode-Checkout aktualisiert", "Se actualiza desde tu copia del código fuente", "Оновлюється з локальної копії вихідного коду"]),
     ("Quit Hex", ["Zakończ Hex", "退出 Hex", "Hex を終了", "Hex beenden", "Salir de Hex", "Вийти з Hex"]),
+    ("Built with OpenCode", ["Zbudowano z OpenCode", "使用 OpenCode 构建", "OpenCode で構築", "Mit OpenCode gebaut", "Creado con OpenCode", "Створено з OpenCode"]),
     ("Hex Dictation", ["Dyktowanie Hex", "Hex 听写", "Hex 音声入力", "Hex-Diktat", "Dictado de Hex", "Диктування Hex"]),
     ("Hex Dictation: recording", ["Dyktowanie Hex: nagrywanie", "Hex 听写：录音中", "Hex 音声入力: 録音中", "Hex-Diktat: Aufnahme", "Dictado de Hex: grabando", "Диктування Hex: запис"]),
     ("Hex Dictation: transcribing", ["Dyktowanie Hex: transkrypcja", "Hex 听写：转写中", "Hex 音声入力: 文字起こし中", "Hex-Diktat: transkribiert", "Dictado de Hex: transcribiendo", "Диктування Hex: розпізнавання"]),
@@ -903,7 +907,6 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("IBM's model for seven languages, with punctuation", ["Model IBM dla siedmiu języków, z interpunkcją", "IBM 的七语种模型，带标点", "IBM の 7 言語対応モデル。句読点付き", "IBMs Modell für sieben Sprachen, mit Satzzeichen", "El modelo de IBM para siete idiomas, con puntuación", "Модель IBM для семи мов, з розділовими знаками"]),
     ("Whisper, tuned for Norwegian by its National Library", ["Whisper dostrojony do norweskiego przez Bibliotekę Narodową Norwegii", "由挪威国家图书馆针对挪威语调优的 Whisper", "ノルウェー国立図書館がノルウェー語向けに調整した Whisper", "Whisper, von der Norwegischen Nationalbibliothek auf Norwegisch abgestimmt", "Whisper, ajustado para noruego por su Biblioteca Nacional", "Whisper, налаштована для норвезької Національною бібліотекою Норвегії"]),
     ("Whisper, tuned for Swedish by its National Library", ["Whisper dostrojony do szwedzkiego przez Bibliotekę Narodową Szwecji", "由瑞典国家图书馆针对瑞典语调优的 Whisper", "スウェーデン国立図書館がスウェーデン語向けに調整した Whisper", "Whisper, von der Schwedischen Nationalbibliothek auf Schwedisch abgestimmt", "Whisper, ajustado para sueco por su Biblioteca Nacional", "Whisper, налаштована для шведської Національною бібліотекою Швеції"]),
-    ("Chinese, Japanese, Korean and English. A small download", ["Chiński, japoński, koreański i angielski. Mały plik", "中文、日语、韩语和英语。下载较小", "中国語、日本語、韓国語、英語。ダウンロードは小さめ", "Chinesisch, Japanisch, Koreanisch und Englisch. Ein kleiner Download", "Chino, japonés, coreano e inglés. Una descarga pequeña", "Китайська, японська, корейська й англійська. Мале завантаження"]),
     ("Parakeet, tuned for fewer wrong words in English", ["Parakeet dostrojony, by mylić mniej angielskich słów", "针对英语调优的 Parakeet，错词更少", "英語の誤りを減らすよう調整した Parakeet", "Parakeet, abgestimmt auf weniger falsche Wörter im Englischen", "Parakeet, ajustado para menos palabras erróneas en inglés", "Parakeet, налаштована на менше хибних слів англійською"]),
     ("English, with the ums and uhs taken out", ["Angielski, bez „yyy” i „eee”", "英语，去掉嗯、呃等口头语", "英語。「えー」「あー」などを取り除きます", "Englisch, ohne Ähs und Ähms", "Inglés, sin los eh y los mm", "Англійська, без «е-е» та «м-м»"]),
     ("Writes while you talk, in 27 languages", ["Pisze, gdy mówisz, w 27 językach", "边说边写，支持 27 种语言", "話しながら書き起こし、27 言語に対応", "Schreibt mit, während du sprichst, in 27 Sprachen", "Escribe mientras hablas, en 27 idiomas", "Пише, поки ви говорите, 27 мов"]),

@@ -34,6 +34,10 @@ private final class FakeAudioManager: AudioManaging {
     var sessionNeedsDeactivationToRestoreOtherAudio = false
     var audioEvents: [String] = []
     var permissionGranted = true
+    var recordPermission: AVAudioApplication.recordPermission = .undetermined
+    var permissionRequests = 0
+    var delegatesLowerAudioToKeyboard = false
+    var appDucksOtherAudio: Bool { sessionNeedsDeactivationToRestoreOtherAudio }
     var keepaliveShouldThrow = false
     var keepaliveError: Error = CocoaError(.coderInvalidValue)
     var nextCaptureDuration: TimeInterval = 1.4
@@ -52,7 +56,8 @@ private final class FakeAudioManager: AudioManaging {
     var onUnexpectedCaptureEnd: ((URL, Bool) -> Void)?
 
     func requestPermission() async -> Bool {
-        permissionGranted
+        permissionRequests += 1
+        return permissionGranted
     }
 
     func startKeepalive() throws {
@@ -2084,7 +2089,11 @@ final class DictationControllerTests: XCTestCase {
 
     func testALongDictationGoesToApplesEngineWhichStreamsIt() {
         let mb = KeyboardParakeetBudget.megabyte
-        XCTAssertEqual(KeyboardParakeetBudget.transcribeHeadroom(audioSeconds: 60), 54 * mb, "24 MB and 0.5 MB a second")
+        XCTAssertEqual(
+            KeyboardParakeetBudget.transcribeHeadroom(audioSeconds: 60),
+            31 * mb + mb / 2,
+            "24 MB and 0.125 MB a second once capture downsamples to 16 kHz"
+        )
         // The iPhone 17 Pro's keyboard after many dictations: 91 MB of its 177 MB.
         XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 60))
         XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 90))
@@ -2092,11 +2101,14 @@ final class DictationControllerTests: XCTestCase {
             KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 91),
             "longer than 90 s goes to Apple's engine, whatever the room"
         )
+        // Streaming 16 kHz capture frees ~35-40 MB of post-stop resample buffers, so 50 MB free now fits 60-90 s.
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 60))
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 90))
         XCTAssertFalse(
-            KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 60),
-            "a keyboard with less room: 60 s needs 54 MB"
+            KeyboardParakeetBudget.allowsTranscription(footprint: 101 * mb, available: 30 * mb, audioSeconds: 60),
+            "a keyboard at the 131 MB floor with 30 MB free: 60 s needs 31.5 MB"
         )
-        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 40))
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 101 * mb, available: 30 * mb, audioSeconds: 40))
         XCTAssertFalse(
             KeyboardParakeetBudget.allowsTranscription(footprint: 20 * mb, available: 0, audioSeconds: 120),
             "the cap holds where iOS sets no limit (the simulator)"
@@ -3158,6 +3170,151 @@ final class DictationControllerTests: XCTestCase {
     }
 
     /// `twice` lets the warm session loop (every 100 ms) look at least twice.
+
+    private func automaticWarmController(_ audio: FakeAudioManager) -> DictationController {
+        let transcriber = ControlledTranscriber()
+        return DictationController(audio: audio, keyboardBridge: KeyboardBridge(defaults: defaults),
+                                  transcriber: transcriber, transcriberFactory: { transcriber },
+                                  autoPrepareOnInit: false)
+    }
+
+    func testAutomaticWarmWaitsForActiveLaunchModelAndGrantedPermission() async throws {
+        let audio = FakeAudioManager()
+        let controller = automaticWarmController(audio)
+        defer { controller.endWarmSession() }
+        controller.setWarmDuration(.fiveMinutes)
+        controller.appBecameActive() // The initial scene callback precedes model readiness.
+        XCTAssertEqual(audio.keepaliveStarts, 0)
+        controller.prepareModel()
+        try await settle()
+        for permission in [AVAudioApplication.recordPermission.undetermined, .denied] {
+            audio.recordPermission = permission
+            controller.appBecameActive()
+            XCTAssertEqual(audio.keepaliveStarts, 0)
+        }
+        audio.recordPermission = .granted
+        controller.automaticallyWarmIfNeeded(isSnapshot: true)
+        XCTAssertEqual(audio.keepaliveStarts, 0, "snapshot fixtures must never open the microphone")
+        controller.appBecameActive()
+        controller.appBecameActive()
+        XCTAssertEqual(audio.keepaliveStarts, 1, "duplicate active notifications are harmless")
+        XCTAssertEqual(audio.permissionRequests, 0)
+        controller.endWarmSession()
+        controller.prepareModel()
+        try await settle()
+        XCTAssertEqual(audio.keepaliveStarts, 2, "model preparation finishing in an active scene arms once")
+        controller.endWarmSession()
+        controller.appMovedToBackground()
+        controller.prepareModel()
+        try await settle()
+        XCTAssertEqual(audio.keepaliveStarts, 2)
+        controller.appBecameActive()
+        XCTAssertEqual(audio.keepaliveStarts, 3)
+    }
+
+    func testOnlyManualTurnOffSuppressesAutomaticWarmAndFailureDeactivates() async throws {
+        let audio = FakeAudioManager()
+        audio.recordPermission = .granted
+        let controller = automaticWarmController(audio)
+        defer { controller.endWarmSession() }
+        controller.setWarmDuration(.fiveMinutes)
+        controller.prepareModel()
+        try await settle()
+        controller.appBecameActive()
+        controller.turnOffWarmSession()
+        controller.appBecameActive()
+        XCTAssertFalse(controller.keyboardSessionEnabled)
+        controller.appMovedToBackground()
+        controller.appBecameActive()
+        XCTAssertTrue(controller.keyboardSessionEnabled)
+        controller.setWarmSession(.warm(expiresAt: 0, suspendedOnInterruption: false))
+        try await settle(twice: true) // The real expiry loop tears it down.
+        XCTAssertFalse(controller.suppressedAutomaticWarmUntilForeground)
+        XCTAssertFalse(controller.keyboardSessionEnabled)
+        audio.keepaliveShouldThrow = true
+        let deactivations = audio.deactivateCount
+        controller.automaticallyWarmIfNeeded()
+        XCTAssertEqual(audio.deactivateCount, deactivations + 1)
+        XCTAssertEqual(controller.phase, .ready)
+        XCTAssertNil(KeyboardBridge(defaults: defaults).snapshot().message)
+        XCTAssertFalse(controller.suppressedAutomaticWarmUntilForeground)
+        audio.keepaliveShouldThrow = false
+        controller.automaticallyWarmIfNeeded()
+        XCTAssertTrue(controller.keyboardSessionEnabled)
+    }
+
+    func testOnlyAcceptedInAppCaptureArmsWarmCarryover() async throws {
+        let audio = FakeAudioManager()
+        audio.recordPermission = .granted
+        let controller = automaticWarmController(audio)
+        defer { controller.endWarmSession() }
+        controller.setWarmDuration(.fiveMinutes)
+        controller.prepareModel()
+        try await settle()
+        controller.appBecameActive()
+        controller.endWarmSession() // Expired, with the app still active.
+        for duration in [0.1, 1.0] {
+            audio.nextCaptureDuration = duration
+            controller.startRecording()
+            try await settle()
+            XCTAssertFalse(controller.keyboardSessionEnabled, "capture start never arms carryover")
+            controller.cancelCurrentJob()
+            XCTAssertFalse(audio.isKeepaliveRunning)
+            controller.startRecording()
+            try await settle()
+            controller.finishRecording()
+            XCTAssertEqual(audio.isKeepaliveRunning, duration >= 0.30)
+            try await settle()
+        }
+        controller.setWarmDuration(.off)
+        XCTAssertFalse(audio.isKeepaliveRunning)
+    }
+
+    func testShortcutWarmIsOneShotAndOffStillEndsAnInFlightWarmSession() async throws {
+        let audio = FakeAudioManager()
+        let controller = automaticWarmController(audio)
+        defer { controller.endWarmSession() }
+        controller.setWarmDuration(.off)
+        controller.prepareModel()
+        try await settle()
+        _ = await HexSystemCommandBus.shared.dispatch(.warmSession)
+        try await settle()
+        let bridge = KeyboardBridge(defaults: defaults)
+        XCTAssertTrue(controller.keyboardSessionEnabled)
+        XCTAssertEqual(bridge.warmDuration, .off)
+        XCTAssertFalse(bridge.hasExplicitWarmDuration, "a Shortcut is not a permanent opt-in")
+        controller.startRecording(keyboardJobID: "one-shot")
+        try await settle()
+        controller.finishRecording()
+        XCTAssertTrue(audio.isKeepaliveRunning, "the one-shot warm window survives a capture")
+        try await settle()
+        controller.startRecording()
+        try await settle()
+        controller.selectWarmDuration(.off)
+        controller.finishRecording()
+        XCTAssertFalse(audio.isKeepaliveRunning)
+    }
+
+    func testOnlyBackgroundKeyboardCaptureDelegatesLowerAudio() async throws {
+        let audio = FakeAudioManager()
+        let controller = automaticWarmController(audio)
+        controller.prepareModel()
+        try await settle()
+        for background in [false, true] {
+            if background { controller.appMovedToBackground() } else { controller.appBecameActive() }
+            for keyboardJob in [String?.none, "keyboard"] {
+                audio.captureChangesOtherAudio = !(background && keyboardJob != nil)
+                controller.startRecording(keyboardJobID: keyboardJob, copyToPasteboard: keyboardJob == nil)
+                try await settle()
+                XCTAssertEqual(audio.delegatesLowerAudioToKeyboard, background && keyboardJob != nil)
+                XCTAssertEqual(KeyboardBridge(defaults: defaults).snapshot().appDucksOtherAudio,
+                               audio.captureChangesOtherAudio)
+                controller.cancelCurrentJob()
+                XCTAssertFalse(KeyboardBridge(defaults: defaults).snapshot().appDucksOtherAudio)
+            }
+        }
+    }
+
     private func settle(twice: Bool = false) async throws {
         for _ in 0..<(twice ? 16 : 8) {
             try await Task.sleep(for: .milliseconds(25))

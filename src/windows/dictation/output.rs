@@ -82,9 +82,16 @@ pub(super) fn process_dictation_job(
     transformations: &crate::personal_commands::TransformationClient,
 ) -> JobResult {
     let started = Instant::now();
-    let target = OutputTarget::from_flavour(job.flavour, job.print.is_some());
+    let target = match OutputTarget::from_flavour(job.flavour, job.print.is_some()) {
+        // A recording the microphone interrupted is copied, not pasted: what
+        // disrupted the microphone may have taken focus.
+        OutputTarget::Paste if job.salvaged => OutputTarget::CopyOnlyPaste,
+        OutputTarget::RawPaste if job.salvaged => OutputTarget::RawCopyOnlyPaste,
+        target => target,
+    };
     let inference_started = Instant::now();
     let mut transcription_model = None;
+    let mut verbatim_audio = None;
     let transcription = job.transcript.wait().map(|transcribed| {
         tracing::info!(
             source = transcribed.source.label(),
@@ -93,6 +100,7 @@ pub(super) fn process_dictation_job(
             "transcribed Windows dictation"
         );
         transcription_model = transcribed.model;
+        verbatim_audio = transcribed.verbatim_audio;
         transcribed.text
     });
     let inference_ms = inference_started.elapsed().as_millis() as u64;
@@ -141,6 +149,7 @@ pub(super) fn process_dictation_job(
             inference_ms,
             total_started: started,
             recording: job.recording.take(),
+            verbatim_audio: verbatim_audio.take(),
             allow_yolo: job.by_shortcut,
         };
         let mut adapter = WindowsOutputAdapter {

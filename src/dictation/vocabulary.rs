@@ -255,8 +255,28 @@ pub fn entries() -> Vec<VocabularyEntry> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn uses_terms() -> bool {
     let (_, selection) = crate::app_settings::transcription_selection();
-    let definition = crate::transcription::models::definition(selection.model);
-    terms_used(
+    uses_terms_for(selection.model)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn uses_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
+    let boost = VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed));
+    let cohere_terms = matches!(
+        &definition.runtime,
+        crate::transcription::models::ModelRuntime::Gguf(artifact)
+            if spellings_only_architecture(artifact.architecture)
+    ) && crate::labs::cohere_spellings()
+        && boost != VocabularyBoost::Off;
+    terms_used(definition.vocabulary_use(), boost) || cohere_terms
+}
+
+/// Whether a live stream of `model` compiles and rescores vocabulary terms
+/// passed at stream begin (`gguf_session::with_vocabulary` applies
+/// `VocabularySlot::Bias` to streams, never `Prompt` or `Terms`).
+pub(crate) fn streams_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
+    stream_terms_used(
         definition.vocabulary_use(),
         VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
     )
@@ -272,6 +292,14 @@ fn terms_used(
         VocabularyUse::Prompt => true,
         VocabularyUse::None => false,
     }
+}
+
+fn stream_terms_used(
+    vocabulary_use: crate::transcription::models::VocabularyUse,
+    boost: VocabularyBoost,
+) -> bool {
+    vocabulary_use == crate::transcription::models::VocabularyUse::Bias
+        && boost != VocabularyBoost::Off
 }
 
 /// The terms and options a Parakeet run biases its transcript with, read
@@ -434,11 +462,34 @@ fn spelling_is_usable(spelling: &str) -> bool {
         >= 2
 }
 
+/// Whether a Cohere Transcribe 2 (`cohere_v2`) whole-clip run sends
+/// vocabulary terms into its `<|startofcontext|>` slot: Labs › Vocabulary for
+/// Cohere 2 on, and Vocabulary boost not Off. Read per run so toggling either
+/// setting takes effect on the next dictation without reloading the model.
+pub(crate) fn cohere_vocabulary_enabled() -> bool {
+    crate::labs::cohere_spellings()
+        && VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)) != VocabularyBoost::Off
+}
+
+/// Whether a model of this architecture, which takes no default vocabulary,
+/// still has its listed "sounds like" spellings corrected after a whole-clip
+/// run: Cohere Transcribe 2 and 2 Nano (`cohere_v2`), with Labs › Vocabulary
+/// for Cohere 2 on. Read per run, so the toggle applies from the next one.
+pub(crate) fn corrects_spellings_only(architecture: &str) -> bool {
+    spellings_only_architecture(architecture) && crate::labs::cohere_spellings()
+}
+
+/// The architectures [`corrects_spellings_only`] covers.
+pub(crate) fn spellings_only_architecture(architecture: &str) -> bool {
+    architecture == "cohere_v2"
+}
+
 /// Replaces each listed "sounds like" spelling in `transcript` with its term.
 /// Called after a whole-clip run whose model read the vocabulary as a prompt
-/// (Whisper, Qwen3-ASR). Parakeet's engine already swaps the exact spelling,
-/// and a model with no vocabulary slot never read the list, so neither is
-/// corrected here. The text and its segments get every spelling; the timed
+/// (Whisper, Qwen3-ASR), or of Cohere Transcribe 2 with its Labs toggle on
+/// ([`corrects_spellings_only`]). Parakeet's engine already swaps the exact
+/// spelling, and another model with no vocabulary slot never read the list,
+/// so neither is corrected here. The text and its segments get every spelling; the timed
 /// words get only single-word spellings and keep their times.
 pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
     let Some(corrections) = sounds_like_corrections() else {
@@ -467,6 +518,11 @@ fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLike
 /// slot, preventing long screen-term lists from triggering prompt echoes.
 pub(crate) const MAX_QWEN_TERMS: usize = 48;
 pub(crate) const QWEN_VOCABULARY_CHARS: usize = 1_000;
+
+/// Maximum vocabulary terms passed to Cohere Transcribe 2's `<|startofcontext|>`
+/// slot (bounded to an 80-token engine budget in `transcribe.cpp`).
+pub(crate) const MAX_COHERE_V2_TERMS: usize = 24;
+pub(crate) const COHERE_V2_VOCABULARY_CHARS: usize = 300;
 
 pub(crate) fn prompt_chars(architecture: &str) -> Option<usize> {
     match architecture {
@@ -887,6 +943,22 @@ mod tests {
         assert!(!terms_used(VocabularyUse::Bias, VocabularyBoost::Off));
         assert!(terms_used(VocabularyUse::Prompt, VocabularyBoost::Off));
         assert!(!terms_used(VocabularyUse::None, VocabularyBoost::Normal));
+        assert!(stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Off
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Prompt,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::None,
+            VocabularyBoost::Normal
+        ));
     }
 
     #[test]

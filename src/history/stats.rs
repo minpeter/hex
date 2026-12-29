@@ -358,6 +358,7 @@ mod tests {
             timestamp_ms: day * DAY + 1_000,
             kind: HistoryKind::Dictation,
             raw_text: raw.into(),
+            verbatim_text: None,
             final_text: final_text.into(),
             application: app.map(str::to_owned),
             processing: None,

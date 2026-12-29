@@ -26,6 +26,8 @@ extension FullKeyboardEngine {
         /// The cursor's epoch at the last boundary handed over: another means it was moved.
         var epoch: UInt64?
         var debounce: DispatchWorkItem?
+        /// The model whose boundaries are watched for the strip, once told (`syncTypingLM`).
+        var observedModel: (any TypingLMScoring)?
     }
 
     struct NeuralRepairRequest {
@@ -69,8 +71,11 @@ extension FullKeyboardEngine {
     func syncTypingLM(before: String?) {
         guard let model = autocorrect.typingLM else {
             if autocorrect.typingLMReadsField { autocorrect.typingLMReadsField = false }
+            neuralTyping.observedModel?.setBoundaryObserver(nil)
+            neuralTyping.observedModel = nil
             return
         }
+        observeBoundaries(of: model)
         let reads = allowsTypingLM
         if reads != autocorrect.typingLMReadsField {
             autocorrect.typingLMReadsField = reads
@@ -84,15 +89,8 @@ extension FullKeyboardEngine {
         guard reads else { return }
         // A word under way is read against the text before it; between words, against all of
         // it. Inside something that is no word (a handle, a number, a path) nothing is asked.
-        let before = before ?? ""
-        let left: String
-        if let token = AutocorrectEngine.currentToken(in: before) {
-            left = String(before.dropLast(token.count))
-        } else if before.last.map({ !$0.isLetter && !$0.isNumber }) ?? true {
-            left = before
-        } else {
-            return
-        }
+        guard let left = typingLMLeftContext(before: (swipedWord != nil && !isSwiping) ? swipeLeftContext : (before ?? ""))
+        else { return }
         let moved = neuralTyping.epoch != retroactiveRepair.selectionEpoch
         neuralTyping.epoch = retroactiveRepair.selectionEpoch
         neuralTyping.debounce?.cancel()
@@ -109,6 +107,43 @@ extension FullKeyboardEngine {
         DispatchQueue.main.asyncAfter(deadline: .now() + NeuralRepairPolicy.debounce, execute: work)
     }
 
+    /// The text a word typed after it is read against: what is on the cursor's line before
+    /// the word under way, or all of it between words. Nil inside something that is no word
+    /// (a handle, a number, a path) and at the start of a text or line, where nothing is asked.
+    func typingLMLeftContext(before: String) -> String? {
+        if let token = AutocorrectEngine.currentToken(in: before) {
+            return String(before.dropLast(token.count))
+        }
+        guard before.last.map({ !$0.isLetter && !$0.isNumber }) ?? true else { return nil }
+        return before
+    }
+
+    /// Tells `model` where to call when a boundary's odds are ready, once per model: the strip
+    /// offers them then without waiting for the next key (`neuralBoundaryReady`).
+    private func observeBoundaries(of model: any TypingLMScoring) {
+        guard neuralTyping.observedModel !== model else { return }
+        neuralTyping.observedModel?.setBoundaryObserver(nil)
+        neuralTyping.observedModel = model
+        model.setBoundaryObserver { [weak self] key in
+            Task { @MainActor [weak self] in
+                self?.neuralBoundaryReady(key)
+            }
+        }
+    }
+
+    /// The typing model worked out the odds for `key`, the text a word is read against.
+    /// Offers them on the strip, without touching the text, only if nothing has moved since:
+    /// the cursor is still at that same boundary (or inside the word after it), the field is
+    /// one the model may read, and no swipe is under way. A strip already showing them
+    /// publishes nothing (`refreshSuggestions`), so a late answer never flickers.
+    func neuralBoundaryReady(_ key: String) {
+        guard autocorrect.typingLMReadsField, autocorrect.isEnabled, !isSwiping, swipedWord == nil,
+              let model = autocorrect.typingLM, let before = stripBefore,
+              let left = typingLMLeftContext(before: before), TypingLMContext.key(left) == key,
+              model.snapshot(leftContext: left)?.contextKey == key else { return }
+        refreshSuggestions(neuralReady: true)
+    }
+
     // MARK: - The word before, once the next one follows
 
     /// Notes `finished` (the word before the one being finished as `next`) for the model,
@@ -122,10 +157,14 @@ extension FullKeyboardEngine {
               !TypingLMContext.key(String(finished.before.dropLast(finished.text.count + 1))).isEmpty,
               let model = autocorrect.decoder?.model ?? autocorrect.contextModel,
               model.language == autocorrect.language.rawValue else { return }
-        let perNat = 1 / (autocorrect.decoder?.parameters ?? TypingDecoder.Parameters.tuned(for: model.language)).lmWeight
+        let activeWeight = finished.swipeLmWeight
+            ?? (autocorrect.decoder?.parameters ?? TypingDecoder.Parameters.tuned(for: model.language)).lmWeight
+        let perNat = 1 / max(0.01, activeWeight)
         var candidates: [NeuralRepairRequest.Candidate] = []
         func add(_ raw: String, touch: Double, margin: Double) {
-            let cased = AutocorrectEngine.matchCase(of: finished.text, onto: raw)
+            let cased = finished.isSwipe
+                ? swipeCased(raw, capital: finished.swipeCapital)
+                : AutocorrectEngine.matchCase(of: finished.text, onto: raw)
             guard let text = autocorrect.withoutAddedCapitals(cased, typed: finished.typed), text != finished.text,
                   !candidates.contains(where: { $0.text == text }),
                   !retroactiveRepair.isSuppressed(wrong: finished.text, right: text),
@@ -134,7 +173,9 @@ extension FullKeyboardEngine {
         }
         let plain = TypingDecoder.withoutAccents(finished.text.lowercased())
         for candidate in finished.candidates {
-            let sameLetters = TypingDecoder.withoutAccents(candidate.word.lowercased()) == plain
+            let candLower = candidate.word.lowercased()
+            let sameLetters = TypingDecoder.withoutAccents(candLower) == plain
+                || (finished.isSwipe && candLower.replacingOccurrences(of: "'", with: "") == plain)
             add(
                 candidate.word, touch: perNat * max(0, candidate.deltaTouch),
                 margin: sameLetters ? NeuralRepairPolicy.sameLettersMargin : NeuralRepairPolicy.wordMargin
@@ -162,32 +203,42 @@ extension FullKeyboardEngine {
               retroactiveRepair.selectionEpoch == finished.selectionEpoch,
               typingContext == finished.before + request.word + request.ending else { return }
         let left = String(finished.before.dropLast(finished.text.count + 1))
+        let started = typingLog != nil ? DispatchTime.now().uptimeNanoseconds : 0
         model.scoreClause(
             left: left, candidates: [finished.text] + request.candidates.map(\.text), right: request.word
         ) { [weak self] scores in
-            guard let self, let scores, let replacement = Self.neuralChoice(request, scores: scores) else { return }
-            self.applyNeuralRepair(request, to: replacement)
+            guard let self, let scores, let choice = Self.neuralChoiceDetail(request, scores: scores) else { return }
+            let elapsedMS: Double? = started != 0
+                ? Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                : nil
+            self.applyNeuralRepair(request, to: choice.text, lmDelta: choice.delta, lmMS: elapsedMS)
         }
     }
 
     /// The candidate the model prefers to the word as typed by its margin, the taps' count
     /// against it taken off; nil to leave the word.
     static func neuralChoice(_ request: NeuralRepairRequest, scores: [String: Double]) -> String? {
+        neuralChoiceDetail(request, scores: scores)?.text
+    }
+
+    /// Chosen candidate plus raw neural clause `Δ log P` (`ln P(chosen) - ln P(typed)` in nats).
+    static func neuralChoiceDetail(_ request: NeuralRepairRequest, scores: [String: Double]) -> (text: String, delta: Double)? {
         guard let literal = scores[request.finished.text] else { return nil }
-        var best: (text: String, gain: Double)?
+        var best: (text: String, gain: Double, delta: Double)?
         for candidate in request.candidates {
             guard let score = scores[candidate.text] else { continue }
-            let gain = score - literal - candidate.touch
-            if gain >= candidate.margin, gain > best?.gain ?? -.infinity { best = (candidate.text, gain) }
+            let delta = score - literal
+            let gain = delta - candidate.touch
+            if gain >= candidate.margin, gain > best?.gain ?? -.infinity { best = (candidate.text, gain, delta) }
         }
-        return best?.text
+        return best.map { ($0.text, $0.delta) }
     }
 
     /// Puts `replacement` in place of the word before the one just finished, if the field
     /// still reads exactly as when the model was asked: nothing typed, moved or selected
     /// since, within `RetroactiveWordRepair`'s five seconds. Delete or the strip takes it
     /// back at once, as its own repairs.
-    func applyNeuralRepair(_ request: NeuralRepairRequest, to replacement: String) {
+    func applyNeuralRepair(_ request: NeuralRepairRequest, to replacement: String, lmDelta: Double? = nil, lmMS: Double? = nil) {
         let finished = request.finished
         let word = request.word, ending = request.ending
         let before = finished.before + word
@@ -204,14 +255,20 @@ extension FullKeyboardEngine {
         let renderedCorrectedFull = smartened(correctedPlain + ending, after: .some(verified.charBeforeSpan))
         let renderedRestoredFull = smartened(original + ending, after: .some(verified.charBeforeSpan))
         retroactiveRepair.clearTransient()
-        typingLog?.edit("autocorrect", [
-            TypingLogField("from", .string(finished.text)),
-            TypingLogField("to", .string(replacement)),
-            TypingLogField("deleted", .string(original)),
-            TypingLogField("inserted", .string(correctedPlain + ending)),
-            TypingLogField("revised", .strings([finished.text, replacement])),
-            TypingLogField("src", .string("context_model")),
-        ] + correctionFeatures(from: original, to: correctedPlain))
+        if let typingLog {
+            var fields = [
+                TypingLogField("from", .string(finished.text)),
+                TypingLogField("to", .string(replacement)),
+                TypingLogField("deleted", .string(original)),
+                TypingLogField("inserted", .string(correctedPlain + ending)),
+                TypingLogField("revised", .strings([finished.text, replacement])),
+                TypingLogField("src", .string("context_model")),
+            ]
+            if let lmMS { fields.append(TypingLogField("lm_ms", .number(lmMS, places: 2))) }
+            if let lmDelta { fields.append(TypingLogField("lm_delta", .number(lmDelta, places: 2))) }
+            fields += correctionFeatures(from: original, to: correctedPlain)
+            typingLog.edit("autocorrect", fields)
+        }
         replaceRetroactiveSpan(
             from: verified.oldRawSpan + raw.suffix(ending.count), to: renderedCorrectedFull,
             plainInserted: correctedPlain + ending, prefixPlain: prefixPlain,
@@ -224,21 +281,28 @@ extension FullKeyboardEngine {
             original: finished.text + " " + (own?.original ?? word), corrected: correctedPlain, ending: ending,
             changes: [.init(from: finished.text, to: replacement, language: language, isRetroactiveRevision: true)] + (own?.changes ?? [])
         )
+        let expectedBefore = prefixPlain + SmartPunctuation.plain(renderedCorrectedFull)
+        let shouldHoldSpace = ending.isEmpty && textAfterSeparates
+        if var swiped = swipedWord, ending.isEmpty {
+            swiped.before = expectedBefore
+            swiped.after = target.documentContextAfterInput
+            swipedWord = swiped
+        }
         retroactiveRepair.liveUndo = RetroactiveWordRepair.UndoUnit(
             wrong: finished.text, right: replacement, next: word,
             restoredPlain: original, correctedPlain: correctedPlain, ending: ending,
             renderedCorrectedFull: renderedCorrectedFull, renderedRestoredFull: renderedRestoredFull,
             prefixPlain: prefixPlain,
-            expectedBefore: prefixPlain + SmartPunctuation.plain(renderedCorrectedFull),
+            expectedBefore: expectedBefore,
             restoredExpectedBefore: prefixPlain + SmartPunctuation.plain(renderedRestoredFull),
             charBeforeSpan: verified.charBeforeSpan, after: target.documentContextAfterInput,
-            document: target.documentIdentifier, holdsSpace: ending.isEmpty, language: language
+            document: target.documentIdentifier, holdsSpace: shouldHoldSpace, language: language
         )
         // The word just finished is read again from the text as it stands, so the next word
         // may still revise it.
         if let current { rememberFinishedWord(typed: current.typed, taps: current.taps, space: current.space) }
         didEdit()
-        if ending.isEmpty { holdSpaceAfterWord() }
+        if shouldHoldSpace { holdSpaceAfterWord() }
         typingLog?.context("autocorrect")
     }
 }

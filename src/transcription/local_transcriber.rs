@@ -60,8 +60,24 @@ const COMPARE_SAMPLES: usize = 8 * 16_000;
 /// Settings › Speech engine (`transcription_device`), for every later load.
 static DEVICE: AtomicU8 = AtomicU8::new(0);
 
+/// Whether [`set_device`] ran in this process; a command that never loaded
+/// settings reads the saved choice instead ([`chosen_device`]).
+static DEVICE_SET: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn set_device(device: TranscriptionDevice) {
     DEVICE.store(device as u8, Ordering::Relaxed);
+    DEVICE_SET.store(true, Ordering::Relaxed);
+}
+
+/// Settings › Speech engine as this process applied it, or as saved when it
+/// never loaded settings (`hex model import`), so a gate that depends on it
+/// reads the person's choice. A test starts from Auto.
+pub(crate) fn chosen_device() -> TranscriptionDevice {
+    if DEVICE_SET.load(Ordering::Relaxed) || cfg!(test) {
+        device()
+    } else {
+        crate::app_settings::AppSettings::saved_transcription_device()
+    }
 }
 
 pub(crate) fn device() -> TranscriptionDevice {
@@ -617,6 +633,11 @@ impl LocalTranscriber {
         self.session.supports_streaming()
     }
 
+    /// Whether this model supports native verbatim/clean transcript styles.
+    pub(crate) fn supports_transcript_style(&self) -> bool {
+        self.session.supports_transcript_style()
+    }
+
     /// Re-probes the live stream when Labs › Faster live text or an env
     /// override changed, so the next capture streams with it.
     pub(crate) fn refresh_stream(&mut self) {
@@ -964,6 +985,26 @@ impl LocalTranscriber {
             Err(error) if self.gpu_failed(&error) => {
                 self.recover_on_cpu(&error)?;
                 run(self)
+            }
+            result => result,
+        }
+    }
+
+    /// Transcribes `samples` explicitly in verbatim style, bypassing Labs ›
+    /// Clean transcript for Cohere 2, so History can build a verbatim diff.
+    pub(crate) fn transcribe_verbatim(&mut self, samples: &[f32]) -> Result<String> {
+        let options = RunOptions {
+            transcript_style: transcribe_cpp::TranscriptStyle::Verbatim,
+            ..self.options.clone()
+        };
+        match self
+            .session
+            .transcribe_chunked(samples, &options, self.max_audio_samples)
+        {
+            Err(error) if self.gpu_failed(&error) => {
+                self.recover_on_cpu(&error)?;
+                self.session
+                    .transcribe_chunked(samples, &options, self.max_audio_samples)
             }
             result => result,
         }

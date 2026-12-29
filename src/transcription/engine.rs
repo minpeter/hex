@@ -49,6 +49,30 @@ fn model_id(model: &Model) -> Option<crate::transcription::models::Transcription
     }
 }
 
+/// Whether a completed dictation should keep its raw audio for a post-paste
+/// background verbatim pass (Labs › Clean transcript for Cohere 2).
+pub(super) fn should_capture_verbatim(model: &Model) -> bool {
+    captures_verbatim_audio(
+        model.supports_transcript_style(),
+        crate::labs::cohere_clean_transcript(),
+        crate::labs::dictation_style(),
+    )
+}
+
+pub(super) fn captures_verbatim_audio(
+    supports_transcript_style: bool,
+    clean_lab: bool,
+    dictation_style: Option<crate::app_settings::DictationStyle>,
+) -> bool {
+    supports_transcript_style
+        && crate::transcription::gguf_session::effective_transcript_style(
+            transcribe_cpp::TranscriptStyle::Default,
+            true,
+            clean_lab,
+            dictation_style,
+        ) == transcribe_cpp::TranscriptStyle::Clean
+}
+
 /// Transcribes a complete 16 kHz clip offline on the engine thread.
 pub(crate) type Offline = Box<dyn FnOnce(&mut Model, Vec<f32>) -> Result<String, String> + Send>;
 
@@ -117,6 +141,8 @@ pub(crate) enum Command {
         /// pre-roll and the start tone): speech it heard there is never a
         /// lost opening.
         head_ignored: usize,
+        /// Labs › Words on screen's terms available when the stream opened.
+        screen_terms: Vec<String>,
     },
     Feed {
         stream: u64,
@@ -143,6 +169,7 @@ pub(crate) enum Command {
         clip: Vec<f32>,
         offline: Offline,
         job: Job,
+        punctuates_downstream: bool,
     },
     /// An offline run that waits for an open live stream to end instead of
     /// interrupting it, such as a capture's word chunk or a `/streams`
@@ -268,6 +295,9 @@ pub struct Transcribed {
     pub source: Source,
     /// Time from the finish request to the final text.
     pub finish_ms: u64,
+    /// Cloned clip audio for a post-paste background verbatim pass when Labs ›
+    /// Clean transcript for Cohere 2 ran a native clean pass.
+    pub verbatim_audio: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,54 +385,12 @@ pub struct LiveStream {
     /// The stream's text so far, with live text on, and the last version
     /// [`Self::take_partial`] returned.
     partials: Option<(Partials, u64)>,
-}
-
-impl LiveStream {
-    /// Total samples handed to the stream so far.
-    pub fn fed(&self) -> usize {
-        self.fed
-    }
-
-    /// The model's text for the audio fed so far, when it changed since the
-    /// last call. Always `None` without live text. It is provisional: the
-    /// finish may replace it entirely, so it is only ever shown, never
-    /// pasted or kept.
-    pub fn take_partial(&mut self) -> Option<Partial> {
-        let (partials, seen) = self.partials.as_mut()?;
-        partials.newer_than(seen)
-    }
-
-    pub fn feed(&mut self, samples: &[f32]) {
-        if samples.is_empty() {
-            return;
-        }
-        self.fed += samples.len();
-        let _ = self.commands.send(Command::Feed {
-            stream: self.id,
-            samples: samples.to_vec(),
-        });
-    }
-
-    /// Raises the clip samples the opening check ignores for this stream. It
-    /// only ever increases, and the engine applies the latest value before it
-    /// finalizes; a value sent after the stream ended is ignored. An
-    /// `IgnoreHead` sent before `finish` is handled before the `Finish` on the
-    /// same channel, so it is seen; one sent after cannot be.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn raise_ignored_head(&self, head: usize) {
-        let _ = self.commands.send(Command::IgnoreHead {
-            stream: self.id,
-            head,
-        });
-    }
-}
-
-impl Drop for LiveStream {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.commands.send(Command::Cancel { stream: self.id });
-        }
-    }
+    /// Screen vocabulary terms compiled into this stream at begin.
+    heard_screen_terms: Vec<String>,
+    /// Whether the held model applies vocabulary biasing to live streams.
+    streams_terms: bool,
+    /// Whether a loaded downstream cleanup tagger will punctuate this clip.
+    punctuates_downstream: bool,
 }
 
 /// A finish in flight. Waiting enforces the stream deadline from the caller's
@@ -627,10 +615,18 @@ impl TranscriptionEngine {
         let partials = (self.live_text)().then(Partials::default);
         let held = self.held.lock().unwrap_or_else(|error| error.into_inner());
         let skip = held.skips_stream_without_live_text();
+        let streams_terms = held
+            .selection()
+            .is_some_and(|s| crate::dictation::vocabulary::streams_terms_for(s.model));
         drop(held);
         if !forced && partials.is_none() && skip {
             return None;
         }
+        let screen_terms = if streams_terms {
+            crate::dictation::screen_vocabulary::live()
+        } else {
+            Vec::new()
+        };
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancelToken::new();
         self.requests.fetch_add(1, Ordering::AcqRel);
@@ -640,6 +636,7 @@ impl TranscriptionEngine {
                 cancel: cancel.clone(),
                 partials: partials.clone(),
                 head_ignored,
+                screen_terms: screen_terms.clone(),
             })
             .ok()?;
         Some(LiveStream {
@@ -649,6 +646,9 @@ impl TranscriptionEngine {
             finished: false,
             commands: self.commands.clone(),
             partials: partials.map(|partials| (partials, 0)),
+            heard_screen_terms: screen_terms,
+            streams_terms,
+            punctuates_downstream: false,
         })
     }
 
@@ -747,12 +747,16 @@ impl TranscriptionEngine {
         clip: Vec<f32>,
         offline: Offline,
     ) -> Result<PendingTranscript> {
-        let (stream, stream_cancel) = match stream {
+        let (stream, stream_cancel, punctuates_downstream) = match stream {
             Some(mut stream) => {
                 stream.finished = true;
-                (Some(stream.id), Some(stream.cancel.clone()))
+                (
+                    Some(stream.id),
+                    Some(stream.cancel.clone()),
+                    stream.punctuates_downstream,
+                )
             }
-            None => (None, None),
+            None => (None, None, false),
         };
         let pause_chunks = if stream.is_none() {
             pause_chunks.and_then(PauseChunks::into_finish)
@@ -767,6 +771,7 @@ impl TranscriptionEngine {
                 clip,
                 offline,
                 job,
+                punctuates_downstream,
             }
         })
     }
@@ -1117,6 +1122,7 @@ enum StreamEnd {
         offline: Offline,
         job: Job,
         started: Instant,
+        punctuates_downstream: bool,
     },
     Cancelled,
     /// Another command arrived first; it is handled after the stream closes.
@@ -1138,18 +1144,21 @@ impl Worker {
                     cancel,
                     partials,
                     head_ignored,
+                    screen_terms,
                 } => {
                     self.chunk_cache = None;
                     self.dictating.store(true, Ordering::Release);
                     crate::dictation::vocabulary::for_dictation(|| {
-                        self.stream(
-                            stream,
-                            &cancel,
-                            partials.as_ref(),
-                            head_ignored,
-                            &commands,
-                            &mut next,
-                        );
+                        crate::dictation::vocabulary::for_capture(&screen_terms, || {
+                            self.stream(
+                                stream,
+                                &cancel,
+                                partials.as_ref(),
+                                head_ignored,
+                                &commands,
+                                &mut next,
+                            );
+                        });
                     });
                     self.dictating.store(false, Ordering::Release);
                 }
@@ -1192,6 +1201,7 @@ impl Worker {
                     clip,
                     offline,
                     job,
+                    punctuates_downstream: _,
                 } => {
                     let source = match stream {
                         // The stream was already closed: its begin failed or
@@ -1440,6 +1450,7 @@ impl Worker {
                 offline,
                 job,
                 started,
+                punctuates_downstream,
             }) => {
                 tracing::info!(
                     audio_ms = clip.len() / 16,
@@ -1451,13 +1462,15 @@ impl Worker {
                     finish_ms = started.elapsed().as_millis(),
                     "finished live stream"
                 );
-                let result = result.and_then(|text| check_closing_mark(text, closing_mark));
+                let result = result
+                    .and_then(|text| check_closing_mark(text, closing_mark, punctuates_downstream));
                 match result {
                     Ok(text) => job.finish(Ok(Transcribed {
                         model: model_id(model),
                         text,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
+                        verbatim_audio: None,
                     })),
                     Err(_) if job.cancel.is_cancelled() => {
                         job.finish(Err("transcription was abandoned".into()));
@@ -1532,6 +1545,7 @@ impl Worker {
             job.finish(Err(reason));
             return;
         };
+        let verbatim_audio = should_capture_verbatim(model).then(|| clip.clone());
         let result = crate::transcription::gguf_session::with_job_cancel(&job.cancel, || {
             offline(model, clip)
         })
@@ -1540,6 +1554,7 @@ impl Worker {
             text: text.trim().to_string(),
             source,
             finish_ms: started.elapsed().as_millis() as u64,
+            verbatim_audio,
         });
         // An offline run may switch the model (macOS activates a selection).
         self.publish_slot();
@@ -1701,6 +1716,7 @@ mod tests {
             source: Source::Stream,
             finish_ms: 0,
             model: None,
+            verbatim_audio: None,
         }));
         assert_eq!(dictation.wait().unwrap().source, Source::Stream);
         // The chunk waits to run after the stream.
@@ -2952,6 +2968,7 @@ mod tests {
                 source: Source::Offline,
                 finish_ms: 0,
                 model: None,
+                verbatim_audio: None,
             }));
         });
         assert_eq!(pending.wait().unwrap().text, "late but fine");

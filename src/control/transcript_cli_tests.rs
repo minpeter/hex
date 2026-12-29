@@ -122,6 +122,7 @@ fn history_stats_parse_sum_retained_entries_and_need_the_labs_toggle() {
         timestamp_ms: NOW - age_days * DAY,
         kind: HistoryKind::Dictation,
         raw_text: raw.into(),
+        verbatim_text: None,
         final_text: final_text.into(),
         application: Some("Zed".into()),
         processing: None,

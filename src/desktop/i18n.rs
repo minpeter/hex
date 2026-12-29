@@ -21,11 +21,15 @@ mod classic_indicator;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
+mod cohere_clean_transcript;
+mod cohere_spellings;
+mod cohere_v2;
 mod confirm_cancel;
 mod dictation_menu;
 mod failures;
 mod french;
 mod history;
+mod horizon_typing;
 mod hud_height;
 mod hungarian;
 mod labs;
@@ -454,6 +458,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(unified_capture::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
+        .chain(cohere_v2::TRANSLATIONS)
         .chain(classic_indicator::TRANSLATIONS)
         .chain(meet_app::TRANSLATIONS)
         .chain(bluetooth_warm::TRANSLATIONS)
@@ -463,6 +468,9 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(rise_and_fall::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
         .chain(window_refresh::TRANSLATIONS)
+        .chain(horizon_typing::TRANSLATIONS)
+        .chain(cohere_spellings::TRANSLATIONS)
+        .chain(cohere_clean_transcript::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -865,6 +873,7 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/toolbar.rs"),
         include_str!("../rune_ui/settings.rs"),
+        include_str!("../rune_ui/sidebar.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
         include_str!("../rune_ui/sound_sets.rs"),
         include_str!("../rune_ui/calls.rs"),

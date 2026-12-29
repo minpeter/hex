@@ -54,7 +54,7 @@ final class KeyboardLocalDictation {
 
         mutating func discard() {
             stopLive()
-            _ = pcmFile.close()
+            pcmFile.cancel()
             try? FileManager.default.removeItem(at: pcmFile.url)
         }
     }
@@ -190,6 +190,10 @@ final class KeyboardLocalDictation {
 
     private func setSession(_ next: Session) {
         let oldPhase = session.phase
+        if next.isHoldingAudioSession && !session.isHoldingAudioSession {
+            Self.releaseGeneration &+= 1
+            Self.warmDucking.end()
+        }
         session = next
         if next.isHoldingAudioSession {
             Self.activeAudioHolders.insert(ownerID)
@@ -229,9 +233,21 @@ final class KeyboardLocalDictation {
     private var otherAudioAtStart = false
     /// After a capture ends, long enough for WebKit to have let its audio session go.
     static let resumeOtherAudioDelay: TimeInterval = 0.15
-    private var releaseGeneration = 0
+    private static var releaseGeneration = 0
+    private static let warmDucking = KeyboardWarmDucking()
     private var keyboardHiding = false
-    private static let audioSessionQueue = DispatchQueue(label: "anomaly.hex.keyboard.audio-session", qos: .userInitiated)
+    private static let audioSessionQueue = KeyboardWarmDucking.audioSessionQueue
+
+    func syncWarmDucking(snapshot: KeyboardSnapshot, eligible: Bool, now: TimeInterval) {
+        let generation = Self.warmDucking.generation
+        Self.warmDucking.sync(owner: ownerID, snapshot: snapshot, eligible: eligible,
+                             coldCaptureActive: !Self.activeAudioHolders.isEmpty, now: now,
+                             behavior: WhileDictatingAudioSettings().behavior)
+        if generation != Self.warmDucking.generation { Self.releaseGeneration &+= 1 }
+    }
+
+    func endWarmDucking() { Self.warmDucking.end(owner: ownerID) }
+
 
     /// Keyboard dictation sets this process's audio session to record (WebKit captures for
     /// it), and iOS mutes a recording session's haptics by default: key haptics stay on. Runs
@@ -395,6 +411,7 @@ final class KeyboardLocalDictation {
     }
 
     private static func ownerDidDeinit(_ id: Int) {
+        warmDucking.end(owner: id)
         activeAudioHolders.remove(id)
         if let dedicated = dedicatedCaptures.removeValue(forKey: id) {
             dedicated.stop(discardPendingBuffer: true)
@@ -414,6 +431,7 @@ final class KeyboardLocalDictation {
             break
         }
         KeyboardParakeet.shared.handleMemoryWarning()
+        KeyboardCohereNano.shared.handleMemoryWarning()
         // Evict WebKit whenever microphone capture has already finished (including .transcribing!).
         guard !session.isHoldingAudioSession else { return }
         let current = capture
@@ -629,12 +647,13 @@ final class KeyboardLocalDictation {
         Self.pendingOtherAudioResume = Self.pendingOtherAudioResume || otherAudioAtStart
         otherAudioAtStart = false
         guard Self.pendingOtherAudioResume else { return }
-        releaseGeneration += 1
-        let generation = releaseGeneration
+        Self.releaseGeneration &+= 1
+        let generation = Self.releaseGeneration
         let settle = keyboardHiding ? 0.06 : Self.resumeOtherAudioDelay
-        let restore = { [self] in
-            DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [self] in
-                guard releaseGeneration == generation, Self.activeAudioHolders.isEmpty,
+        let restore = {
+            DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+                guard Self.releaseGeneration == generation, Self.activeAudioHolders.isEmpty,
+                      !Self.warmDucking.isActive,
                       Self.pendingOtherAudioResume else { return }
                 Self.pendingOtherAudioResume = false
                 Self.audioSessionQueue.async {
@@ -711,7 +730,7 @@ final class KeyboardLocalDictation {
         let log = KeyboardProbeLog.shared
         switch event {
         case .started(let sampleRate, let bufferFrames, let device, let steps):
-            log.write("web capture started in \(Int(Date().timeIntervalSince(requestedAt) * 1000)) ms at \(Int(sampleRate)) Hz from \(device) \(KeyboardProbeLog.memory())")
+            log.write("web capture started in \(Int(Date().timeIntervalSince(requestedAt) * 1000)) ms at \(Int(sampleRate)) Hz (-> \(Int(KeyboardPCMFile.targetSampleRate)) Hz) from \(device) \(KeyboardProbeLog.memory())")
             var openError: Error?
             var accepted = false
             let matched = mutateCapturing(jobID: jobID) { state in
@@ -722,7 +741,7 @@ final class KeyboardLocalDictation {
                 }
                 do {
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("keyboard-\(jobID).wav")
-                    let pcmFile = try KeyboardPCMFile(url: url, sampleRate: sampleRate)
+                    let pcmFile = try KeyboardPCMFile(url: url, inputSampleRate: sampleRate)
                     let live = KeyboardLiveDictation.start(sampleRate: sampleRate, text: liveText)
                     state.resources = .awaitingFirstAudio(
                         sink: AudioSink(pcmFile: pcmFile, live: live),
@@ -868,7 +887,7 @@ final class KeyboardLocalDictation {
               case .streaming(var sink, var startedAt) = state.resources,
               let held = sink.sendHeld else { return }
         sink.sendHeld = nil
-        let ms = Int(Double(held.reduce(0) { $0 + $1.count } / 2) / sink.pcmFile.sampleRate * 1000)
+        let ms = Int(Double(held.reduce(0) { $0 + $1.count } / 2) / sink.pcmFile.inputSampleRate * 1000)
         KeyboardProbeLog.shared.write("\(sent ? "a send" : "not a send"): \(held.count) chunks (\(ms) ms) held since the field read empty go to the \(sent ? "new" : "same") dictation")
         if sent {
             guard let refreshed = startAfresh(sink: &sink, startedAt: startedAt) else { return }
@@ -894,13 +913,13 @@ final class KeyboardLocalDictation {
             text.begin(showsPreview: text.showsPreview, typesIntoField: text.typesIntoField)
         }
         do {
-            sink.pcmFile = try KeyboardPCMFile(url: old.url, sampleRate: old.sampleRate)
+            sink.pcmFile = try KeyboardPCMFile(url: old.url, inputSampleRate: old.inputSampleRate)
         } catch {
             capture?.stop()
             fail(UserFacingError.Context.microphone.fallback, detail: "Could not create audio file: \(Self.describe(error))")
             return nil
         }
-        sink.live = KeyboardLiveDictation.start(sampleRate: old.sampleRate, text: liveText)
+        sink.live = KeyboardLiveDictation.start(sampleRate: old.inputSampleRate, text: liveText)
         let restartedAt = Date().timeIntervalSince1970
         KeyboardProbeLog.shared.write("sent after \(String(format: "%.1f", restartedAt - startedAt)) s, frames=\(frames): a new dictation from the next chunk \(KeyboardProbeLog.memory())")
         return restartedAt
@@ -911,6 +930,7 @@ final class KeyboardLocalDictation {
     /// waiting for the page (WebKit may not answer once the keyboard is gone); and the job's
     /// text is held for the next keyboard instead of being lost with this one.
     func keyboardWillHide() {
+        endWarmDucking()
         keyboardHiding = true
         switch session {
         case .armed:
@@ -1082,12 +1102,22 @@ final class KeyboardLocalDictation {
         let job = state.job
         let file = sink.pcmFile
         let seconds = Date().timeIntervalSince1970 - startedAt
-        let frames = file.close()
+        let frames: AVAudioFramePosition
+        do {
+            frames = try file.finish()
+        } catch {
+            try? FileManager.default.removeItem(at: file.url)
+            fail(
+                UserFacingError.Context.microphone.fallback,
+                detail: "Could not save audio file: \(Self.describe(error))"
+            )
+            return
+        }
         KeyboardProbeLog.shared.write("stopped after \(String(format: "%.1f", seconds)) s, frames=\(frames) \(KeyboardProbeLog.memory())")
         #if targetEnvironment(simulator)
         Self.keepForSimulator(file.url)
         #endif
-        guard !EmptyCapture.isTooShort(frames: frames, sampleRate: file.sampleRate) else {
+        guard !EmptyCapture.isTooShort(frames: frames, sampleRate: file.outputSampleRate) else {
             try? FileManager.default.removeItem(at: file.url)
             if state.stopRequested {
                 fail(

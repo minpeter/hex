@@ -142,29 +142,7 @@ impl Transcriber {
         match self {
             Self::Gguf(model) => {
                 pad_gguf_samples(&mut samples, model.model_id());
-                model
-                    .transcribe_segments(&samples)
-                    .map(|result| Transcript {
-                        text: result.text,
-                        segments: result
-                            .segments
-                            .into_iter()
-                            .map(|segment| TranscriptSegment {
-                                start_ms: segment.t0_ms,
-                                end_ms: segment.t1_ms,
-                                text: segment.text,
-                            })
-                            .collect(),
-                        words: result
-                            .words
-                            .into_iter()
-                            .map(|word| TranscriptSegment {
-                                start_ms: word.t0_ms,
-                                end_ms: word.t1_ms,
-                                text: word.text,
-                            })
-                            .collect(),
-                    })
+                model.transcribe_segments(&samples)
             }
             Self::AppleSpeech(model) => model.transcribe(&samples),
         }
@@ -238,6 +216,20 @@ impl WarmTranscriber {
             Some(Transcriber::Gguf(model)) => model.model_id(),
             Some(Transcriber::AppleSpeech(_)) => Some(TranscriptionModelId::AppleSpeech),
             None => None,
+        }
+    }
+
+    pub(crate) fn supports_transcript_style(&self) -> bool {
+        matches!(&self.active, Some(Transcriber::Gguf(model)) if model.supports_transcript_style())
+    }
+
+    pub(crate) fn transcribe_verbatim(&mut self, mut samples: Vec<f32>) -> Result<String> {
+        match &mut self.active {
+            Some(Transcriber::Gguf(model)) => {
+                pad_gguf_samples(&mut samples, model.model_id());
+                model.transcribe_verbatim(&samples)
+            }
+            _ => Ok(String::new()),
         }
     }
 

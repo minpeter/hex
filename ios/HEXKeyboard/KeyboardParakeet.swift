@@ -82,6 +82,11 @@ final class KeyboardParakeet {
         if measured.available > 0 {
             KeyboardParakeetSettings().recordKeyboardLimit(measured.footprint + measured.available)
         }
+        // Never load Parakeet alongside the Labs 14-language model inside the keyboard extension.
+        if KeyboardCohereNano.wantsTakeover() {
+            releaseForOtherModel()
+            return
+        }
         // No model for this keyboard (`KeyboardParakeetPlan`): Hex reads the same plan and says
         // why itself (a limit under 131 MB, another language, nothing downloaded).
         guard let choice = Self.choice() else { return }
@@ -229,7 +234,7 @@ final class KeyboardParakeet {
             return fallback(loadTask != nil ? "\(choice.label) still loading" : "\(choice.label) not loaded")
         }
         guard !isTranscribing else { return fallback("another transcription running") }
-        // FluidAudio holds the whole recording in memory; Apple's speech recognition streams it.
+        // Recordings past the keyboard's 90 s Parakeet cap hand over to Apple's speech recognition.
         guard audioSeconds <= KeyboardParakeetBudget.longestAudio else {
             return fallback("longer than \(Int(KeyboardParakeetBudget.longestAudio)) s")
         }
@@ -295,6 +300,20 @@ final class KeyboardParakeet {
         }
     }
 
+    /// Unloads Parakeet when another in-keyboard speech model takes over.
+    func releaseForOtherModel() {
+        if let inFlight = loadTask {
+            loadTask = nil
+            inFlight.cancel()
+        }
+        guard loaded != nil else { return }
+        if isTranscribing {
+            releasesAfterTranscription = true
+        } else {
+            release(reason: "14-language model active")
+        }
+    }
+
     private func release(reason: String) {
         guard let current = loaded else { return }
         loaded = nil
@@ -338,7 +357,14 @@ final class KeyboardParakeet {
         try Task.checkCancellation()
         let models = try loadModels(choice)
         try Task.checkCancellation()
-        let manager = AsrManager(config: ASRConfig(parallelChunkConcurrency: 1))
+        // Recordings longer than one 15 s encoder window map the 16 kHz mono PCM16 WAV in place
+        // (`PcmWavLayout`) rather than materializing a whole-recording [Float] buffer.
+        let manager = AsrManager(
+            config: ASRConfig(
+                parallelChunkConcurrency: 1,
+                streamingThreshold: ASRConstants.maxModelSamples
+            )
+        )
         try await manager.loadModels(models)
         return manager
     }
@@ -447,7 +473,7 @@ final class KeyboardParakeet {
 }
 
 /// The highest footprint while a transcription runs, sampled every 20 ms.
-private nonisolated final class FootprintPeak: @unchecked Sendable {
+nonisolated final class FootprintPeak: @unchecked Sendable {
     private let lock = NSLock()
     private var peak = 0
     private var timer: DispatchSourceTimer?
@@ -483,6 +509,11 @@ private nonisolated final class FootprintPeak: @unchecked Sendable {
 @available(iOS 26.0, *)
 enum KeyboardTranscription {
     static func transcribe(_ url: URL, hints: [String], audioSeconds: Double) async throws -> (String, SpeechLanguage, String) {
+        if CohereNanoSettings().isEnabled,
+           let cohere = await KeyboardCohereNano.shared.transcribe(url, audioSeconds: audioSeconds) {
+            noteLanguage(cohere.language)
+            return (cohere.text, cohere.language, cohere.engine)
+        }
         if let parakeet = await KeyboardParakeet.shared.transcribe(url, audioSeconds: audioSeconds) {
             noteLanguage(parakeet.language)
             return (parakeet.text, parakeet.language, parakeet.engine)

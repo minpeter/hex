@@ -32,6 +32,7 @@ pub(super) fn deliver_completed(
         inference_ms: timings.inference_ms as u64,
         total_started: timings.total_started,
         recording: completed.recording,
+        verbatim_audio: completed.verbatim_audio,
         allow_yolo: timings.send_gate.is_some(),
     };
     let mut adapter = MacOutputAdapter {
@@ -178,6 +179,7 @@ pub(super) fn record_history(
         inference_ms: completed.timings.inference_ms as u64,
         total_started: completed.timings.total_started,
         recording: completed.recording.take(),
+        verbatim_audio: completed.verbatim_audio.take(),
         allow_yolo: completed.timings.send_gate.is_some(),
     };
     crate::dictation::modes::output::record_history(history, target, sent, &mut input)

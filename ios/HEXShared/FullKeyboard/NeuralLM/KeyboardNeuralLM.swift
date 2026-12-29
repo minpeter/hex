@@ -28,6 +28,33 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
         /// Let go while the keyboard dictates on an iPhone with little room (`yieldForDictation`).
         case yielded
         case unavailable(Reason)
+
+        /// Compact name for `session_start.settings.smartContextState`.
+        var logName: String {
+            switch self {
+            case .unloaded: "unloaded"
+            case .loading: "loading"
+            case .ready: "loaded"
+            case .yielded: "yielded"
+            case .unavailable(let reason): reason.rawValue
+            }
+        }
+    }
+
+    /// Structured lifecycle transition for opt-in typing logs (never carries typed text).
+    struct LifecycleEvent: Equatable, Sendable {
+        var state: String
+        var reason: Reason?
+        var loadMS: Double?
+        var availMB: Int
+
+        var logFields: [TypingLogField] {
+            var fields = [TypingLogField("state", .string(state))]
+            if let reason { fields.append(TypingLogField("reason", .string(reason.rawValue))) }
+            if let loadMS { fields.append(TypingLogField("load_ms", .number(loadMS, places: 2))) }
+            fields.append(TypingLogField("avail_mb", .int(availMB)))
+            return fields
+        }
     }
 
     enum Reason: String, Equatable, Sendable {
@@ -79,6 +106,9 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
 
     /// The model's window: 32 tokens in, each position's odds for the next token out.
     static let window = 32
+    /// How many whole words a boundary keeps for the strip (`TypingLMSnapshot.topWords`):
+    /// enough that the valid ones fill three slots even when the model's best ids are pieces.
+    static let stripWords = 24
     /// In the App Group: the compiled model a keyboard is loading, and when it began.
     static let loadingKey = "experiments.smartContextAutocorrect.loading"
     /// In the keyboard's own defaults: the compiled model Core ML has compiled here before.
@@ -92,13 +122,17 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
     private var state = Status.unloaded
     private var generation: UInt64 = 0
     private var cached: TypingLMSnapshot?
+    /// Told on `queue` when a boundary's snapshot is stored (`setBoundaryObserver`).
+    private var boundaryObserver: (@Sendable (String) -> Void)?
     /// The boundary being worked out, and the one the keyboard is at (asked again once loaded).
     private var pendingKey: String?
     private var wantedKey: String?
     private var memoryWarnedAt: Date?
     /// Why the last try loaded nothing, so a keyboard that tries every second says it once.
     private var lastGaveUp: Reason?
+    private var cachedPrefetchMS: Double?
     private var logger: (@Sendable (String) -> Void)?
+    private var lifecycleObserver: (@Sendable (LifecycleEvent) -> Void)?
     /// Owned by `queue`.
     private var runtime: Runtime?
 
@@ -135,6 +169,31 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
         lock.withLock { logger = log }
     }
 
+    /// Observer for opt-in typing log `typing_model` lifecycle events; nil when logging is off.
+    func setLifecycleObserver(_ observer: (@Sendable (LifecycleEvent) -> Void)?) {
+        lock.withLock { lifecycleObserver = observer }
+    }
+
+    /// Told off the caller's thread once a boundary's odds are stored, with its context key: a
+    /// strip showing that boundary's next word reads them then, without waiting for a key.
+    func setBoundaryObserver(_ observer: (@Sendable (String) -> Void)?) {
+        lock.withLock { boundaryObserver = observer }
+    }
+
+    var lastPrefetchMS: Double? { lock.withLock { cachedPrefetchMS } }
+
+    func lookupState(leftContext: String) -> TypingLMLookupState {
+        let key = TypingLMContext.key(leftContext)
+        return lock.withLock {
+            guard state == .ready else { return .unloaded }
+            if key.isEmpty { return .word0 }
+            if cached?.contextKey == key { return .hit }
+            if pendingKey == key { return .notReady }
+            if cached != nil { return .stale }
+            return .notReady
+        }
+    }
+
     /// The simulator has no Neural Engine: there the model runs on the CPU, which is all a
     /// test needs. An iPhone always has one; without it the model would not load.
     static var deviceHasNeuralEngine: Bool {
@@ -164,6 +223,7 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             let had = state == .ready || state == .loading
             generation &+= 1
             cached = nil
+            cachedPrefetchMS = nil
             pendingKey = nil
             wantedKey = nil
             memoryWarnedAt = now()
@@ -171,7 +231,14 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             return had
         }
         dispatch { [self] in runtime = nil }
-        if had { note("typing model: released for a memory warning \(memory())") }
+        if had {
+            let sample = memory()
+            note("typing model: released for a memory warning \(sample)")
+            reportLifecycle(LifecycleEvent(
+                state: "memory_warning", reason: .memoryWarning, loadMS: nil,
+                availMB: sample.available / TypingLMBudget.megabyte
+            ))
+        }
     }
 
     /// The keyboard starts dictating. Where its limit is tight (a 6 GB iPhone's 131 MB) the
@@ -183,6 +250,7 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             guard state == .ready || state == .loading else { return false }
             generation &+= 1
             cached = nil
+            cachedPrefetchMS = nil
             pendingKey = nil
             state = .yielded
             return true
@@ -190,6 +258,10 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
         guard yielded else { return }
         dispatch { [self] in runtime = nil }
         note("typing model: set aside for dictation \(measured)")
+        reportLifecycle(LifecycleEvent(
+            state: "yield_dictation", reason: nil, loadMS: nil,
+            availMB: measured.available / TypingLMBudget.megabyte
+        ))
     }
 
     /// The keyboard's dictation ended: a model set aside for it loads again.
@@ -199,7 +271,13 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             state = .unloaded
             return true
         }
-        if resumes { warmUp(memoryWarned: memoryWarned) }
+        if resumes {
+            reportLifecycle(LifecycleEvent(
+                state: "resume_dictation", reason: nil, loadMS: nil,
+                availMB: memory().available / TypingLMBudget.megabyte
+            ))
+            warmUp(memoryWarned: memoryWarned)
+        }
     }
 
     /// The switch was turned off, or the model removed: everything goes.
@@ -207,6 +285,7 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
         lock.withLock {
             generation &+= 1
             cached = nil
+            cachedPrefetchMS = nil
             pendingKey = nil
             wantedKey = nil
             lastGaveUp = nil
@@ -308,6 +387,11 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
         logger(message())
     }
 
+    private func reportLifecycle(_ event: @autoclosure () -> LifecycleEvent) {
+        guard let observer = lock.withLock({ lifecycleObserver }) else { return }
+        observer(event())
+    }
+
     private func load(memoryWarned: Bool) {
         guard lock.withLock({ startsLoad(from: state) }) else { return }
         func giveUp(_ reason: Reason, _ measured: Memory? = nil) {
@@ -316,7 +400,14 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
                 defer { lastGaveUp = reason }
                 return lastGaveUp != reason
             }
-            if isNews { note("typing model: not loaded (\(reason.rawValue)) \(measured ?? memory())") }
+            if isNews {
+                let sample = measured ?? memory()
+                note("typing model: not loaded (\(reason.rawValue)) \(sample)")
+                reportLifecycle(LifecycleEvent(
+                    state: "not_loaded", reason: reason, loadMS: nil,
+                    availMB: sample.available / TypingLMBudget.megabyte
+                ))
+            }
         }
         let started = now()
         if memoryWarned || lock.withLock({ memoryWarnedAt }).map({ started.timeIntervalSince($0) < TypingLMBudget.reloadAfterWarning }) == true {
@@ -363,9 +454,14 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             }
             guard let wanted else { return }
             runtime = loaded
+            let loadSeconds = now().timeIntervalSince(started)
             note(String(
                 format: "typing model: loaded in %.2f s (%@) %@",
-                now().timeIntervalSince(started), firstLoad ? "first load" : "compiled before", after.description
+                loadSeconds, firstLoad ? "first load" : "compiled before", after.description
+            ))
+            reportLifecycle(LifecycleEvent(
+                state: "loaded", reason: nil, loadMS: loadSeconds * 1000,
+                availMB: after.available / TypingLMBudget.megabyte
             ))
             if let key = wanted {
                 let ticket: UInt64 = lock.withLock {
@@ -442,13 +538,25 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
 
     private func prefetch(_ key: String, ticket: UInt64) {
         guard lock.withLock({ generation == ticket }), let runtime else { return }
+        let started = DispatchTime.now().uptimeNanoseconds
         let odds = try? runtime.nextWordOdds(after: key)
+        let elapsedMS = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+        var ready: String?
         lock.withLock {
             // A newer boundary took over while this ran: its answer is the one to keep.
             guard generation == ticket else { return }
             pendingKey = nil
-            if let odds { cached = odds }
+            guard let odds else { return }
+            cachedPrefetchMS = elapsedMS
+            cached = TypingLMSnapshot(
+                contextKey: odds.contextKey, prefetchMS: elapsedMS, topWords: odds.topWords(limit: Self.stripWords)
+            ) { word, rarity in
+                odds.logProb(of: word, rarity: rarity)
+            }
+            ready = odds.contextKey
         }
+        // Outside the lock: the keyboard asks the snapshot a question as it hears.
+        if let ready, let observer = lock.withLock({ boundaryObserver }) { observer(ready) }
     }
 
     /// The loaded model and its tokenizer.
@@ -502,7 +610,10 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             KeyboardNeuralLM.logSoftmax(&row)
             let odds = row.map { Float16($0) }
             let tokenizer = tokenizer
-            return TypingLMSnapshot(contextKey: key) { word, rarity in
+            return TypingLMSnapshot(
+                contextKey: key,
+                topWords: KeyboardNeuralLM.wholeWords(in: odds, tokenizer: tokenizer, limit: KeyboardNeuralLM.stripWords)
+            ) { word, rarity in
                 KeyboardNeuralLM.logProb(of: word, rarity: rarity, in: odds, tokenizer: tokenizer)
             }
         }
@@ -541,6 +652,39 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
     }
 
     // MARK: - Arithmetic
+
+    /// The likeliest whole words after a boundary, read from its row once: at most `limit`,
+    /// in odds order, each a single token the tokenizer spells with a space before it and a
+    /// word after ("the", "I'm"), never a piece of a longer word, a control token or
+    /// punctuation. Case variants collapse to the likelier spelling. The row itself is only
+    /// scanned here, off the keystroke; the strip reads `TypingLMSnapshot.topWords`.
+    static func wholeWords(in odds: [Float16], tokenizer: TypingLMTokenizer, limit: Int) -> [TypingLMSnapshot.Word] {
+        guard limit > 0, !odds.isEmpty else { return [] }
+        // A few times the words wanted: the best ids are mostly whole words, but pieces and
+        // punctuation take some, and the concern is only that enough words survive.
+        let pool = limit * 4
+        var best: [(logProb: Float, id: Int32)] = []
+        best.reserveCapacity(pool)
+        for (id, value) in odds.enumerated() {
+            let logProb = Float(value)
+            if best.count == pool, logProb <= best[pool - 1].logProb { continue }
+            let at = best.firstIndex { logProb > $0.logProb } ?? best.count
+            best.insert((logProb, Int32(id)), at: at)
+            if best.count > pool { best.removeLast() }
+        }
+        var words: [TypingLMSnapshot.Word] = []
+        var seen: Set<String> = []
+        words.reserveCapacity(limit)
+        for candidate in best where words.count < limit {
+            guard let text = tokenizer.text(of: candidate.id), text.hasPrefix(" ") else { continue }
+            let word = String(text.dropFirst())
+            guard (1...24).contains(word.count), word.allSatisfy({ $0.isLetter || $0 == "'" }),
+                  word.first?.isLetter == true, word.last?.isLetter == true,
+                  !word.contains("''"), seen.insert(word.lowercased()).inserted else { continue }
+            words.append(.init(text: word, logProb: Double(candidate.logProb)))
+        }
+        return words
+    }
 
     /// ln P(word) in either case of its first letter, from the odds of the one token it is
     /// written as after a space; nil when neither case is a single token that stands for the

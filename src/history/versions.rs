@@ -15,6 +15,8 @@ pub const MAX_VERSIONS: usize = 5;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HistoryVersion {
     pub raw_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verbatim_text: Option<String>,
     pub final_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processing: Option<HistoryProcessing>,
@@ -28,7 +30,9 @@ pub struct HistoryVersion {
 
 impl HistoryVersion {
     pub(super) fn text_bytes(&self) -> usize {
-        self.raw_text.len() + self.final_text.len()
+        self.raw_text.len()
+            + self.verbatim_text.as_ref().map_or(0, String::len)
+            + self.final_text.len()
     }
 }
 
@@ -46,6 +50,7 @@ impl HistoryEntry {
     fn current(&self) -> HistoryVersion {
         HistoryVersion {
             raw_text: self.raw_text.clone(),
+            verbatim_text: self.verbatim_text.clone(),
             final_text: self.final_text.clone(),
             processing: self.processing.clone(),
             model: self.model.clone(),
@@ -56,6 +61,7 @@ impl HistoryEntry {
 
     fn adopt(&mut self, version: HistoryVersion) {
         self.raw_text = version.raw_text;
+        self.verbatim_text = version.verbatim_text;
         self.final_text = version.final_text;
         self.processing = version.processing;
         self.model = version.model;
@@ -77,6 +83,7 @@ impl HistoryEntry {
         self.push(previous);
         self.adopt(HistoryVersion {
             raw_text: text.clone(),
+            verbatim_text: None,
             final_text: text,
             processing: None,
             model: label(transcript.model),

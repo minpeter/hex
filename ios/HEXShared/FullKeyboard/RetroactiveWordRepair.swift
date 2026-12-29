@@ -137,8 +137,7 @@ enum RetroactiveWordRepair {
               !litCodes.contains(where: { $0 == model.apostropheCode }) else { return [] }
 
         guard let costs = TypingDecoder.tapCostMatrix(
-            taps: taps, model: model, keys: keys, parameters: parameters,
-            gaussians: SwipeDecoder.KeyGaussians.bundled(model.language)
+            taps: taps, model: model, keys: keys, parameters: parameters
         ) else { return [] }
 
         var litSpatial = 0.0
@@ -311,6 +310,9 @@ extension FullKeyboardEngine {
         var taps: [CGPoint]?
         var space: CGPoint?
         var candidates: [RetroactiveWordRepair.Candidate]
+        var isSwipe: Bool = false
+        var swipeCapital: Bool = false
+        var swipeLmWeight: Double? = nil
     }
 
     func rememberFinishedWord(typed: String?, taps: [CGPoint]?, space: CGPoint?) {
@@ -394,7 +396,8 @@ extension FullKeyboardEngine {
         // ALL-CAPS, camelCase, or mid-sentence capitalized proper nouns stay untouched.
         if word.dropFirst().contains(where: \.isUppercase) { return true }
         if word.first?.isUppercase == true, !finished.startsSentence, word.count > 1,
-           word != "I", !word.hasPrefix("I'"), !word.hasPrefix("I\u{2019}") {
+           word != "I", !word.hasPrefix("I'"), !word.hasPrefix("I\u{2019}"),
+           !(finished.isSwipe && !finished.swipeCapital) {
             return true
         }
         return false
@@ -518,6 +521,7 @@ extension FullKeyboardEngine {
         // Labs › Smart context autocorrect: the neural model is asked about this word once the
         // keys' edit is in, unless one of the fixes below takes it first.
         stageNeuralRepair(of: finished, next: nextWord, ending: ending)
+        if finished.isSwipe { return nil }
 
         let beforeFirstWord = String(finished.before.dropLast())
         if ending == " ", let pronoun = autocorrect.shiftedPronounRepair(
@@ -641,6 +645,9 @@ extension FullKeyboardEngine {
             TypingLogField("decode_us", .int(spaceDecodeUs)),
         ]
         fields += correctionFeatures(from: original, to: correctedPlain)
+        if let fix {
+            fields += forwardLMFields(before: String(before.dropLast(fix.original.count)), replacement: word, sureOnly: false)
+        }
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
         typingLog?.edit("autocorrect", fields)
         withOwnEdit {
@@ -707,6 +714,11 @@ extension FullKeyboardEngine {
         )
         retroactiveRepair.suppress(wrong: unit.wrong, right: unit.right)
         learning?.record(.undone, typed: unit.right, final: unit.wrong, language: unit.language?.rawValue)
+        if var swiped = swipedWord, unit.ending.isEmpty {
+            swiped.before = unit.restoredExpectedBefore
+            swiped.after = target.documentContextAfterInput
+            swipedWord = swiped
+        }
         retroactiveRepair.reapplyUnit = unit
         didEdit()
         if unit.holdsSpace { holdSpaceAfterWord() }
@@ -731,6 +743,11 @@ extension FullKeyboardEngine {
             original: unit.restoredPlain, corrected: unit.correctedPlain, ending: unit.ending,
             changes: [.init(from: unit.wrong, to: unit.right, language: unit.language, isRetroactiveRevision: true)]
         )
+        if var swiped = swipedWord, unit.ending.isEmpty {
+            swiped.before = unit.expectedBefore
+            swiped.after = target.documentContextAfterInput
+            swipedWord = swiped
+        }
         retroactiveRepair.liveUndo = unit
         didEdit()
         if unit.holdsSpace { holdSpaceAfterWord() }

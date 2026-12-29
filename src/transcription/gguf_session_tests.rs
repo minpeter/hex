@@ -7,6 +7,58 @@ fn normalizes_spoken_numbers_and_punctuation() {
 }
 
 #[test]
+fn effective_transcript_style_honors_lab_dictation_style_and_explicit_overrides() {
+    use crate::app_settings::DictationStyle;
+    use transcribe_cpp::TranscriptStyle;
+
+    // Lab off or unsupported model stays at Default.
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Default, true, false, None),
+        TranscriptStyle::Default
+    );
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Default, false, true, None),
+        TranscriptStyle::Default
+    );
+
+    // Lab on + supporting model asks for native Clean.
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Default, true, true, None),
+        TranscriptStyle::Clean
+    );
+    assert_eq!(
+        effective_transcript_style(
+            TranscriptStyle::Default,
+            true,
+            true,
+            Some(DictationStyle::Polished)
+        ),
+        TranscriptStyle::Clean
+    );
+
+    // Dictation style Verbatim keeps Cohere verbatim.
+    assert_eq!(
+        effective_transcript_style(
+            TranscriptStyle::Default,
+            true,
+            true,
+            Some(DictationStyle::Verbatim)
+        ),
+        TranscriptStyle::Default
+    );
+
+    // Explicit caller override (e.g. background verbatim pass) always wins.
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Verbatim, true, true, None),
+        TranscriptStyle::Verbatim
+    );
+    assert_eq!(
+        effective_transcript_style(TranscriptStyle::Clean, false, false, None),
+        TranscriptStyle::Clean
+    );
+}
+
+#[test]
 fn a_chunks_times_move_onto_the_clips_timeline_by_sample_position() {
     // Offsets come from where a range starts, never from how many chunks
     // produced text.
@@ -150,26 +202,66 @@ fn only_a_completed_run_inside_the_window_counts_as_recent() {
 }
 
 #[test]
-fn a_decode_stopped_for_repeating_keeps_its_text_and_truncation_still_fails() {
+fn recoverable_decode_outcomes_salvage_partials_and_short_chunks() {
     let transcript = |text: &str| {
         Some(Box::new(transcribe_cpp::Transcript {
             text: text.into(),
             ..Default::default()
         }))
     };
-    let repeated = keep_repetition_partial(Err(transcribe_cpp::Error::OutputRepetition {
-        message: "loop".into(),
-        partial: transcript("send it now"),
-    }));
+    let repeated = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputRepetition {
+            message: "loop".into(),
+            partial: transcript("send it now"),
+        }),
+        RunKind::Transcript,
+    );
     assert_eq!(repeated.unwrap().text, "send it now");
-    let truncated = keep_repetition_partial(Err(transcribe_cpp::Error::OutputTruncated {
-        message: "budget".into(),
-        partial: transcript("send it"),
-    }));
+
+    let truncated = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message: "512-token cap".into(),
+            partial: transcript("send it"),
+        }),
+        RunKind::Transcript,
+    );
+    assert_eq!(truncated.unwrap().text, "send it");
+
+    let truncated_without_partial = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message: "512-token cap".into(),
+            partial: None,
+        }),
+        RunKind::Transcript,
+    );
     assert!(matches!(
-        truncated,
+        truncated_without_partial,
         Err(transcribe_cpp::Error::OutputTruncated { .. })
     ));
+
+    let warmup_truncated = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message: "budget".into(),
+            partial: transcript("echo"),
+        }),
+        RunKind::Warmup,
+    );
+    assert!(matches!(
+        warmup_truncated,
+        Err(transcribe_cpp::Error::OutputTruncated { .. })
+    ));
+
+    let too_short = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::InputTooShort("12 ms".into())),
+        RunKind::Transcript,
+    );
+    assert!(too_short.unwrap().text.is_empty());
+
+    let backend = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::Backend("device lost".into())),
+        RunKind::Transcript,
+    );
+    assert!(matches!(backend, Err(transcribe_cpp::Error::Backend(_))));
 }
 
 #[test]
@@ -685,13 +777,37 @@ fn only_a_prompt_run_corrects_sounds_like_spellings() {
     ] {
         let expected = matches!(slot, VocabularySlot::Prompt(_));
         assert_eq!(
-            corrects_sounds_like(slot, RunKind::Transcript),
+            corrects_sounds_like(slot, RunKind::Transcript, false),
             expected,
             "{slot:?}"
         );
-        assert!(
-            !corrects_sounds_like(slot, RunKind::Warmup),
-            "a warm-up reads no vocabulary and corrects nothing"
-        );
+        for spellings_only in [false, true] {
+            assert!(
+                !corrects_sounds_like(slot, RunKind::Warmup, spellings_only),
+                "a warm-up reads no vocabulary and corrects nothing"
+            );
+        }
     }
+}
+
+#[test]
+fn a_spellings_only_model_corrects_without_a_vocabulary_slot() {
+    assert!(corrects_sounds_like(
+        VocabularySlot::None,
+        RunKind::Transcript,
+        true
+    ));
+    let cohere = VocabularySlot::CohereTerms {
+        max_terms: 24,
+        max_chars: 300,
+    };
+    assert!(corrects_sounds_like(cohere, RunKind::Transcript, true));
+    assert!(!corrects_sounds_like(cohere, RunKind::Transcript, false));
+    assert!(!corrects_sounds_like(cohere, RunKind::Warmup, true));
+    // Parakeet's engine already swaps the exact spelling.
+    assert!(!corrects_sounds_like(
+        VocabularySlot::Bias,
+        RunKind::Transcript,
+        true
+    ));
 }

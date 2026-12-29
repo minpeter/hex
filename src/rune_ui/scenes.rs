@@ -85,6 +85,24 @@ pub(super) const SCENES: &[Scene] = &[
         ui.history = history::HistoryPane::fixture();
         ui.pane = Pane::History;
     }),
+    // Labs › Clean transcript for Cohere 2: History detail showing removed
+    // fillers and false starts struck through inline with Copy verbatim.
+    ("history-cohere-diff", |ui| {
+        *ui = portal_fixture();
+        let mut pane = history::HistoryPane::fixture();
+        if let Some(entry) = pane.entries.iter_mut().find(|entry| entry.id == 2) {
+            entry.model = Some("Cohere Transcribe 2 Nano".into());
+            entry.raw_text = "The deploy failed because the cache key changed.".into();
+            entry.final_text = "The deploy failed because the cache key changed.".into();
+            entry.verbatim_text =
+                Some("So um, the deploy failed because, uh, the the cache key changed.".into());
+            entry.processing = None;
+        }
+        ui.history = pane;
+        ui.settings.labs.cohere_clean_transcript = true;
+        crate::labs::apply(&ui.settings.labs);
+        ui.pane = Pane::History;
+    }),
     // Labs › Dictation stats: the Stats button with its dialog open, the
     // year heatmap, and the hourly strip.
     ("history-stats", |ui| {
@@ -311,10 +329,10 @@ pub(super) const SCENES: &[Scene] = &[
         ui.found.models = found::fixture();
         picker::all_fixture(ui);
     }),
-    // Japanese saved: Japanese models compared, SenseVoice downloading.
+    // Japanese saved: Japanese models compared, Granite Speech downloading.
     ("picker-japanese", |ui| {
         *ui = portal_fixture();
-        picker::japanese_fixture(ui, Some(TranscriptionModelId::SenseVoiceSmall));
+        picker::japanese_fixture(ui, Some(TranscriptionModelId::GraniteSpeech5));
     }),
     // Every model: the English-only ones fold away and switch the language.
     ("picker-japanese-all", |ui| {
@@ -637,6 +655,18 @@ pub(super) const SCENES: &[Scene] = &[
         if let Some(view) = &mut ui.view {
             view.update_status = DesktopUpdateStatus::Checking;
         }
+    }),
+    // A check the person asked for, while it runs and once it answers.
+    ("mac-update-asked", |ui| {
+        *ui = mac_fixture();
+        ui.update_asked = true;
+        if let Some(view) = &mut ui.view {
+            view.update_status = DesktopUpdateStatus::Checking;
+        }
+    }),
+    ("mac-update-current", |ui| {
+        *ui = mac_fixture();
+        ui.update_asked = true;
     }),
     ("mac-update-downloading", |ui| {
         *ui = mac_fixture();

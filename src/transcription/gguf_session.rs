@@ -140,6 +140,13 @@ enum VocabularySlot {
         max_terms: usize,
         max_chars: usize,
     },
+    /// Cohere Transcribe 2's `<|startofcontext|>` `RunOptions::vocabulary` list
+    /// (comma-joined in `transcribe.cpp`), gated per run by Labs › Vocabulary
+    /// for Cohere 2 and Vocabulary boost.
+    CohereTerms {
+        max_terms: usize,
+        max_chars: usize,
+    },
     /// The context prompt (Whisper), bounded to this many characters.
     Prompt(usize),
     None,
@@ -160,6 +167,12 @@ impl VocabularySlot {
             return Self::Terms {
                 max_terms: crate::dictation::vocabulary::MAX_QWEN_TERMS,
                 max_chars: crate::dictation::vocabulary::QWEN_VOCABULARY_CHARS,
+            };
+        }
+        if architecture == "cohere_v2" && model.supports(transcribe_cpp::Feature::Vocabulary) {
+            return Self::CohereTerms {
+                max_terms: crate::dictation::vocabulary::MAX_COHERE_V2_TERMS,
+                max_chars: crate::dictation::vocabulary::COHERE_V2_VOCABULARY_CHARS,
             };
         }
         if !model.supports(transcribe_cpp::Feature::ContextPrompt) {
@@ -183,15 +196,17 @@ fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples
 
 /// Whether a finished run corrects the listed "sounds like" spellings after
 /// it: only a whole-clip run on a model that read the vocabulary as a prompt
-/// or term list (Whisper, Qwen3-ASR). Parakeet's bias already swaps the exact
-/// spelling in the engine, and a model with no vocabulary slot never read the
-/// list.
-fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind) -> bool {
+/// or term list (Whisper, Qwen3-ASR), or on a model with no vocabulary slot
+/// whose spellings are corrected anyway (`spellings_only`: Cohere Transcribe
+/// 2 with Labs › Vocabulary for Cohere 2 on). Parakeet's bias
+/// already swaps the exact spelling in the engine.
+fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_only: bool) -> bool {
     kind.takes_vocabulary()
-        && matches!(
-            vocabulary,
-            VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. }
-        )
+        && match vocabulary {
+            VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. } => true,
+            VocabularySlot::CohereTerms { .. } | VocabularySlot::None => spellings_only,
+            VocabularySlot::Bias => false,
+        }
 }
 
 /// A run this recent leaves the weights resident (ggml keeps them so for three
@@ -223,6 +238,9 @@ pub(crate) struct OfflineGgufSession {
     /// Whether the model's family can stream at all, whatever device it
     /// loaded on, read once from its capabilities.
     supports_streaming: bool,
+    /// Whether the model honors `RunOptions::transcript_style` (Cohere
+    /// Transcribe 2 verbatim vs clean).
+    supports_transcript_style: bool,
 }
 
 impl OfflineGgufSession {
@@ -242,6 +260,7 @@ impl OfflineGgufSession {
         let supports_streaming = model
             .capabilities()
             .is_ok_and(|capabilities| capabilities.supports_streaming);
+        let supports_transcript_style = model.supports(transcribe_cpp::Feature::TranscriptStyle);
         Ok(Self {
             model,
             session: Some(session),
@@ -254,6 +273,7 @@ impl OfflineGgufSession {
             stream_menus_read: false,
             stream_path: None,
             supports_streaming,
+            supports_transcript_style,
         })
     }
 
@@ -287,6 +307,23 @@ impl OfflineGgufSession {
                 max_terms,
                 max_chars,
             } if !stream && options.vocabulary.is_empty() => {
+                let terms = crate::dictation::vocabulary::transcription_terms(max_terms, max_chars);
+                if terms.is_empty() {
+                    Cow::Borrowed(options)
+                } else {
+                    Cow::Owned(transcribe_cpp::RunOptions {
+                        vocabulary: terms,
+                        ..options.clone()
+                    })
+                }
+            }
+            VocabularySlot::CohereTerms {
+                max_terms,
+                max_chars,
+            } if !stream
+                && options.vocabulary.is_empty()
+                && crate::dictation::vocabulary::cohere_vocabulary_enabled() =>
+            {
                 let terms = crate::dictation::vocabulary::transcription_terms(max_terms, max_chars);
                 if terms.is_empty() {
                     Cow::Borrowed(options)
@@ -372,6 +409,11 @@ impl OfflineGgufSession {
     /// never streams is told apart from one whose device keeps it offline.
     pub(crate) fn supports_streaming(&self) -> bool {
         self.supports_streaming
+    }
+
+    /// Whether the model honors `RunOptions::transcript_style` (verbatim vs clean).
+    pub(crate) fn supports_transcript_style(&self) -> bool {
+        self.supports_transcript_style
     }
 
     /// The stream geometry this model streams with, as the last probe found
@@ -562,20 +604,41 @@ impl OfflineGgufSession {
             true => self.with_vocabulary(options, false),
             false => Cow::Borrowed(options),
         };
+        let style = effective_transcript_style(
+            options.transcript_style,
+            self.supports_transcript_style && kind.takes_vocabulary(),
+            crate::labs::cohere_clean_transcript(),
+            crate::labs::dictation_style(),
+        );
+        let options = if style != options.transcript_style {
+            Cow::Owned(transcribe_cpp::RunOptions {
+                transcript_style: style,
+                ..options.into_owned()
+            })
+        } else {
+            options
+        };
         // Parakeet's engine bias already writes a term in place of an exact
         // "sounds like" spelling; a prompt model needs the spelling corrected
         // after the run instead, and a model with no vocabulary slot doesn't
-        // get the list at all.
-        let correct_spellings = corrects_sounds_like(self.vocabulary, kind);
-        let result =
-            keep_repetition_partial(session.run(samples, &options)).map(|mut transcript| {
+        // get the list at all unless its spellings are corrected anyway
+        // (Cohere Transcribe 2, Labs).
+        let correct_spellings = corrects_sounds_like(
+            self.vocabulary,
+            kind,
+            crate::dictation::vocabulary::corrects_spellings_only(&self.architecture),
+        );
+        let result = salvage_recoverable_outcome(session.run(samples, &options), kind).map(
+            |mut transcript| {
                 // Only the vocabulary sets a prompt, and a warm-up leaves it
                 // out, so it has no echo to drop; reading the effective
                 // options keeps that true by construction.
                 if let Some(prompt) = &options.prompt {
                     drop_prompt_echo(&mut transcript, prompt);
-                } else if matches!(self.vocabulary, VocabularySlot::Terms { .. })
-                    && !options.vocabulary.is_empty()
+                } else if matches!(
+                    self.vocabulary,
+                    VocabularySlot::Terms { .. } | VocabularySlot::CohereTerms { .. }
+                ) && !options.vocabulary.is_empty()
                 {
                     drop_vocabulary_echo(&mut transcript, &options.vocabulary);
                 }
@@ -585,7 +648,8 @@ impl OfflineGgufSession {
                     crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
                 }
                 transcript
-            });
+            },
+        );
         drop(session);
         if result.is_ok()
             || (kind.counts_when_truncated()
@@ -927,17 +991,38 @@ pub(crate) fn output_truncated(error: &color_eyre::eyre::Report) -> bool {
     })
 }
 
-/// transcribe-cpp 0.4 stops a decoder that starts looping and reports the text
-/// before the loop as an error; 0.2 returned the looped text as success. Keep
-/// returning text.
-fn keep_repetition_partial(
+/// Salvages partial transcripts from decodes stopped for repeating
+/// (transcribe-cpp 0.4+) or hitting the generation cap on real transcripts
+/// (for example Cohere Transcribe 2 looping on trailing silence to its
+/// 512-token cap), and treats tiny chunks rejected as too short as empty
+/// transcripts instead of failing the run. Warm-up runs keep
+/// `OutputTruncated` so callers log their own silence warm-up note.
+fn salvage_recoverable_outcome(
     result: transcribe_cpp::Result<transcribe_cpp::Transcript>,
+    kind: RunKind,
 ) -> transcribe_cpp::Result<transcribe_cpp::Transcript> {
     match result {
         Err(transcribe_cpp::Error::OutputRepetition {
             partial: Some(partial),
             ..
         }) => Ok(*partial),
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message,
+            partial: Some(partial),
+        }) if matches!(kind, RunKind::Transcript) => {
+            tracing::warn!(
+                %message,
+                "transcription output hit the generation cap; salvaging partial transcript"
+            );
+            Ok(*partial)
+        }
+        Err(transcribe_cpp::Error::InputTooShort(message)) => {
+            tracing::debug!(
+                %message,
+                "audio chunk was too short for the model; returning an empty transcript"
+            );
+            Ok(transcribe_cpp::Transcript::default())
+        }
         result => result,
     }
 }
@@ -1012,6 +1097,28 @@ fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
     }
     if let Some(segment) = last_segment {
         segment.n_words = (segment.n_words - popped).max(0);
+    }
+}
+
+/// Resolves the `transcribe.cpp` transcript style for one run. An explicit
+/// non-default style on `RunOptions` always wins; otherwise Labs › Clean
+/// transcript for Cohere 2 asks supporting models for `Clean`, unless Labs ›
+/// Dictation style explicitly requests `Verbatim`.
+pub(crate) fn effective_transcript_style(
+    requested: transcribe_cpp::TranscriptStyle,
+    supports_style: bool,
+    clean_lab: bool,
+    dictation_style: Option<crate::app_settings::DictationStyle>,
+) -> transcribe_cpp::TranscriptStyle {
+    use crate::app_settings::DictationStyle;
+    use transcribe_cpp::TranscriptStyle;
+    if requested != TranscriptStyle::Default {
+        return requested;
+    }
+    if supports_style && clean_lab && dictation_style != Some(DictationStyle::Verbatim) {
+        TranscriptStyle::Clean
+    } else {
+        TranscriptStyle::Default
     }
 }
 
